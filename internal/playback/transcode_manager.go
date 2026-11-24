@@ -1,11 +1,15 @@
 package playback
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -92,6 +96,14 @@ type TranscodeManager struct {
 	// handler stored for the session, so a session rebuilt after a restart
 	// keeps its client. No-op when nil.
 	RestoreReconstructedClient func(ctx context.Context, card *RecipeCard)
+	// RestoreReconstructedWatch returns the watch-time measurement the
+	// embedding handler saved for a session, so a session rebuilt after a
+	// restart or on another server keeps measuring the same play. ok is false
+	// when none was saved. No-op when nil.
+	RestoreReconstructedWatch func(ctx context.Context, sessionID string) (watch WatchTime, ok bool)
+	// StreamEndsFn returns the recorder that stores where a transcode found a
+	// file's media ends. Nil, or a nil result, stores nothing.
+	StreamEndsFn func() *StreamEndRecorder
 
 	// Package-private execution seams keep reconstruction lifecycle tests
 	// deterministic without invoking a host FFmpeg binary. Production always
@@ -356,7 +368,7 @@ func (m *TranscodeManager) StopRemoteTranscode(sessionID, transcodeNodeURL strin
 		return
 	}
 	m.deleteNodeRecipeUnlessMoved(sessionID, transcodeNodeURL)
-	if err := m.deleteRemoteTranscode(context.Background(), sessionID, transcodeNodeURL, true); err != nil {
+	if err := m.deleteRemoteTranscode(context.Background(), sessionID, transcodeNodeURL, true, ""); err != nil {
 		slog.Warn("remote transcode delete failed", "error", err, "session", sessionID, "node", transcodeNodeURL, "playback_session_id", sessionID)
 	}
 }
@@ -398,20 +410,26 @@ func (m *TranscodeManager) StopRemoteTranscodeAfterFailure(sessionID, transcodeN
 // exists. User-visible stop paths use this before removing the playback session
 // so a node partition leaves a live session the caller can retry stopping.
 func (m *TranscodeManager) CancelRemoteTranscode(ctx context.Context, sessionID, transcodeNodeURL string) error {
-	return m.deleteRemoteTranscode(ctx, sessionID, transcodeNodeURL, true)
+	return m.deleteRemoteTranscode(ctx, sessionID, transcodeNodeURL, true, "")
 }
 
 // TranscodeStopFenceQueryParam set to "0" on a node stop asks the node not to
 // fence the transport against reconstruction.
 const TranscodeStopFenceQueryParam = "fence"
 
+// TranscodeStopStartIDQueryParam on a release names the start it releases;
+// the node leaves a job another start published under the same id.
+const TranscodeStopStartIDQueryParam = "start_id"
+
 // ReleaseRemoteTranscode stops a remote job whose transport id lives on: the
 // API is moving it between nodes. The node does not fence the id, so a replica
 // or a stream token whose route still names that node can rebuild it there,
 // and a release that lands late cannot lock out a successor started under the
-// same id.
-func (m *TranscodeManager) ReleaseRemoteTranscode(ctx context.Context, sessionID, transcodeNodeURL string) error {
-	return m.deleteRemoteTranscode(ctx, sessionID, transcodeNodeURL, false)
+// same id. startID names the start being released; the node then leaves a job
+// any other start published. Without one the node ends only the job it holds
+// when the release arrives.
+func (m *TranscodeManager) ReleaseRemoteTranscode(ctx context.Context, sessionID, transcodeNodeURL, startID string) error {
+	return m.deleteRemoteTranscode(ctx, sessionID, transcodeNodeURL, false, startID)
 }
 
 // LockSessionLifecycle acquires the per-session lifecycle mutex and returns a
@@ -699,9 +717,8 @@ func (m *TranscodeManager) doLoadOrReconstructTranscode(
 		if card == nil {
 			return transcodeLoadResult{status: SessionMissing}
 		}
-		var ok bool
-		session, inserted, ok = m.reconstructSession(ctx, sessionID, requestUserID, *card, true)
-		if !ok || session == nil {
+		session, inserted, _ = m.reconstructSession(ctx, sessionID, requestUserID, *card, true)
+		if session == nil {
 			return transcodeLoadResult{status: SessionMissing}
 		}
 		if inserted != nil {
@@ -775,26 +792,35 @@ func (m *TranscodeManager) completeTranscodeLoad(
 // Returns the (re)registered session, or nil if reconstruct is not possible (no
 // card, ownership mismatch, or unsupported session manager).
 func (m *TranscodeManager) ReconstructSession(ctx context.Context, sessionID string, requestUserID int, card RecipeCard) *Session {
-	session, _, ok := m.reconstructSession(ctx, sessionID, requestUserID, card, false)
-	if !ok {
-		return nil
-	}
+	session, _ := m.ReconstructSessionWithError(ctx, sessionID, requestUserID, card)
 	return session
 }
 
-func (m *TranscodeManager) reconstructSession(ctx context.Context, sessionID string, requestUserID int, card RecipeCard, deferToneMapConfirmation bool) (*Session, *Session, bool) {
+// ReconstructSessionWithError is ReconstructSession that also returns the
+// admission error (ErrTooManyStreams, ErrTooManyTranscodes,
+// ErrTranscodingDisabled or ErrAudioTranscodingDisabled) when the user's
+// limits refused the rebuild. Every other refusal returns a nil session and a
+// nil error.
+func (m *TranscodeManager) ReconstructSessionWithError(ctx context.Context, sessionID string, requestUserID int, card RecipeCard) (*Session, error) {
+	session, _, err := m.reconstructSession(ctx, sessionID, requestUserID, card, false)
+	return session, err
+}
+
+// reconstructSession returns a nil session when it cannot rebuild, with the
+// admission error when the user's limits refused it.
+func (m *TranscodeManager) reconstructSession(ctx context.Context, sessionID string, requestUserID int, card RecipeCard, deferToneMapConfirmation bool) (*Session, *Session, error) {
 	if m == nil || m.Sessions == nil {
-		return nil, nil, false
+		return nil, nil, nil
 	}
 	if card.SessionID == "" || card.SessionID != sessionID {
 		// The token's recipe must be for the session id in the URL; a mismatch is
 		// a forged or stale request.
-		return nil, nil, false
+		return nil, nil, nil
 	}
 	if err := ValidateCopyFMP4RecipeCard(card); err != nil {
 		slog.WarnContext(ctx, "transcode reconstruct copy recipe rejected", "component", "playback",
 			"session", sessionID, "playback_session_id", sessionID, "error", err)
-		return nil, nil, false
+		return nil, nil, nil
 	}
 	// Re-bind ownership to the card owner. A zero caller is allowed (the authless
 	// transcode delivery routes — HLS master.m3u8 / segment — treat the session
@@ -805,7 +831,7 @@ func (m *TranscodeManager) reconstructSession(ctx context.Context, sessionID str
 		slog.WarnContext(ctx, "transcode reconstruct ownership rejected", "component", "playback",
 			"session", sessionID, "playback_session_id", sessionID,
 			"request_user", requestUserID, "card_user", card.UserID)
-		return nil, nil, false
+		return nil, nil, nil
 	}
 
 	// An empty PlayMethod is a card written before direct/remux were
@@ -864,6 +890,7 @@ func (m *TranscodeManager) reconstructSession(ctx context.Context, sessionID str
 		IsJellyfinCompat: card.IsJellyfinCompat,
 		// So do the reasons the admin views give for the adaptation.
 		AdaptationReasons: NormalizeAdaptationReasons(card.AdaptationReasons),
+		Subtitle:          card.Subtitle,
 		// The card carries no address; the media request rebuilding the
 		// session comes from the viewer's player.
 		ClientIP: clientip.FromContext(ctx),
@@ -889,30 +916,14 @@ func (m *TranscodeManager) reconstructSession(ctx context.Context, sessionID str
 	} else if method == PlayRemux {
 		s.OutputContainer, s.OutputProtocol = OutputContainerFMP4, OutputProtocolHTTP
 	}
-	// Enforce the same per-user concurrency caps a fresh StartSession would, so a
-	// replayed token cannot reconstruct past the user's limit. Reconstructing the
-	// user's own surviving sessions still succeeds up to the cap; only the over-cap
-	// replay is rejected.
-	session, err := m.Sessions.RegisterReconstructedWithLimits(ctx, s)
-	if err != nil {
-		// Admission denials must still refuse: a replayed token cannot reconstruct
-		// past a current cap or after transcoding has been disabled for the user.
-		if errors.Is(err, ErrTooManyStreams) || errors.Is(err, ErrTooManyTranscodes) || errors.Is(err, ErrTranscodingDisabled) || errors.Is(err, ErrAudioTranscodingDisabled) {
-			slog.WarnContext(ctx, "playback session reconstruct refused by admission policy", "component", "playback",
-				"session", sessionID, "playback_session_id", sessionID,
-				"user", card.UserID, "method", method, "error", err)
-			return nil, nil, false
+	if m.RestoreReconstructedWatch != nil {
+		if watch, ok := m.RestoreReconstructedWatch(ctx, sessionID); ok {
+			s.Watch = watch
 		}
-		// Otherwise the limit provider itself could not be evaluated (e.g. a
-		// transient Postgres error during a post-restart reconstruct wave). Fail
-		// open and admit the session WITHOUT the limit gate: denying here would
-		// collapse a recoverable dependency error into a permanent 404 and stop
-		// playback for a user who is within their limits. The cap will re-apply on
-		// the next fresh StartSession once the provider recovers.
-		slog.WarnContext(ctx, "playback session reconstruct admitting despite unevaluated limits (degraded; limit provider unavailable)", "component", "playback",
-			"session", sessionID, "playback_session_id", sessionID,
-			"user", card.UserID, "method", method, "error", err)
-		session = m.Sessions.RegisterReconstructed(s)
+	}
+	session, err := m.registerReconstructedSession(ctx, s)
+	if err != nil {
+		return nil, nil, err
 	}
 	slog.InfoContext(ctx, "playback session reconstructed from recipe card", "component", "playback",
 		"session", sessionID, "playback_session_id", sessionID, "user", card.UserID, "method", method)
@@ -920,7 +931,36 @@ func (m *TranscodeManager) reconstructSession(ctx context.Context, sessionID str
 	if session == s {
 		inserted = s
 	}
-	return session, inserted, true
+	return session, inserted, nil
+}
+
+// registerReconstructedSession enforces the same per-user concurrency caps a
+// fresh StartSession would, so a replayed token cannot reconstruct past the
+// user's limit. Reconstructing the user's own surviving sessions still succeeds
+// up to the cap; only the over-cap replay is rejected, with its admission error.
+func (m *TranscodeManager) registerReconstructedSession(ctx context.Context, s *Session) (*Session, error) {
+	session, err := m.Sessions.RegisterReconstructedWithLimits(ctx, s)
+	if err == nil {
+		return session, nil
+	}
+	// Admission denials must still refuse: a replayed token cannot reconstruct
+	// past a current cap or after transcoding has been disabled for the user.
+	if errors.Is(err, ErrTooManyStreams) || errors.Is(err, ErrTooManyTranscodes) || errors.Is(err, ErrTranscodingDisabled) || errors.Is(err, ErrAudioTranscodingDisabled) {
+		slog.WarnContext(ctx, "playback session reconstruct refused by admission policy", "component", "playback",
+			"session", s.ID, "playback_session_id", s.ID,
+			"user", s.UserID, "method", s.PlayMethod, "error", err)
+		return nil, err
+	}
+	// Otherwise the limit provider itself could not be evaluated (e.g. a
+	// transient Postgres error during a post-restart reconstruct wave). Fail
+	// open and admit the session WITHOUT the limit gate: denying here would
+	// collapse a recoverable dependency error into a permanent 404 and stop
+	// playback for a user who is within their limits. The cap will re-apply on
+	// the next fresh StartSession once the provider recovers.
+	slog.WarnContext(ctx, "playback session reconstruct admitting despite unevaluated limits (degraded; limit provider unavailable)", "component", "playback",
+		"session", s.ID, "playback_session_id", s.ID,
+		"user", s.UserID, "method", s.PlayMethod, "error", err)
+	return m.Sessions.RegisterReconstructed(s), nil
 }
 
 // ReconstructTranscode rebuilds the in-memory TranscodeSession (and, if
@@ -948,9 +988,11 @@ func (m *TranscodeManager) reconstructSession(ctx context.Context, sessionID str
 // affinity, each front-end that misses the in-memory session will reconstruct its
 // OWN local ffmpeg — a split-brain with divergent segment dirs. Integrated
 // transcode is therefore only safe single-front-end or with session affinity at
-// the load balancer. Remote transcode-node sessions are unaffected: their
-// non-empty TranscodeNodeURL routes every front-end to the same ffmpeg via the
-// proxy path, so ReconstructTranscode is never reached for them.
+// the load balancer. Remote transcode-node sessions are served by relaying to
+// their node. A front-end whose own copy of the session is stale (another
+// front-end replanned it onto a node) can still reach this with the node's
+// card, so a card with a TranscodeNodeURL is refused here rather than started
+// locally.
 //
 // This constraint is currently documented, not enforced: a robust fix needs a
 // per-session owning-instance claim in a store shared across front-ends (e.g.
@@ -982,6 +1024,16 @@ func (m *TranscodeManager) ReconstructTranscodeWithError(ctx context.Context, se
 	// directly so we never enter single-flight only to discard a duplicate.
 	if existing := m.GetTranscodeSession(sessionID); existing != nil {
 		return existing, nil
+	}
+	// A card whose committed route runs on a node is served by relaying to that
+	// node, never by an FFmpeg on this server. Without session affinity a
+	// replica can hold a stale copy of a session that another replica replanned
+	// onto a node, and must not start a second, local encode for it (#4601).
+	// Moving a transcode here clears the node from the card before calling.
+	if card.TranscodeNodeURL != "" {
+		slog.WarnContext(ctx, "refusing to rebuild a node transcode on this server", "component", "playback",
+			"session", sessionID, "playback_session_id", sessionID, "requested_segment", requestedSegment)
+		return nil, nil
 	}
 
 	v, err, _ := m.reconstructGroup.Do(sessionID, func() (interface{}, error) {
@@ -1418,10 +1470,48 @@ var remoteTranscodeControlClient = func() *http.Client {
 	return &http.Client{Transport: transport, CheckRedirect: nodepool.RefuseRedirects}
 }()
 
+// remoteOutputBoundTimeout bounds the output-bound read a replan makes. The
+// replan waits on it, and a node that cannot answer this quickly is no
+// evidence for either cause of a stall.
+const remoteOutputBoundTimeout = 2 * time.Second
+
+// RemoteOutputBound asks the transcode node at transcodeNodeURL whether the
+// client of transportID has fetched every segment the node produced but at
+// most the newest, so the node's encoder paces playback
+// (TranscodeSession.OutputBoundsClient on the node). Any failure, including a
+// node that does not run the transport (404), is an error: the caller decides
+// what an unknown answer means.
+func (m *TranscodeManager) RemoteOutputBound(ctx context.Context, transportID, transcodeNodeURL string) (bool, error) {
+	readCtx, cancel := context.WithTimeout(ctx, remoteOutputBoundTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(readCtx, http.MethodGet, transcodeNodeURL+"/transcode/"+url.PathEscape(transportID)+"/output-bound", nil)
+	if err != nil {
+		return false, fmt.Errorf("build output-bound read: %w", err)
+	}
+	if err := nodeauth.SignTranscode(req, transcodeNodeURL, m.nodeKeys()); err != nil {
+		return false, fmt.Errorf("sign output-bound read: %w", err)
+	}
+	resp, err := telemetry.DoTrustedNode(remoteTranscodeControlClient, req, "output_bound")
+	if err != nil {
+		return false, fmt.Errorf("send output-bound read: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("output-bound read returned status %d", resp.StatusCode)
+	}
+	var answer struct {
+		OutputBound *bool `json:"output_bound"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<10)).Decode(&answer); err != nil || answer.OutputBound == nil {
+		return false, fmt.Errorf("decode output-bound answer: %w", cmp.Or(err, errors.New("output_bound missing")))
+	}
+	return *answer.OutputBound, nil
+}
+
 // deleteRemoteTranscode sends DELETE to the assigned transcode node with a
 // bounded timeout. A missing process is already canceled and therefore
 // succeeds; other transport and HTTP failures remain retryable by the caller.
-func (m *TranscodeManager) deleteRemoteTranscode(ctx context.Context, sessionID, transcodeNodeURL string, fence bool) error {
+func (m *TranscodeManager) deleteRemoteTranscode(ctx context.Context, sessionID, transcodeNodeURL string, fence bool, startID string) error {
 	if transcodeNodeURL == "" {
 		return nil
 	}
@@ -1433,7 +1523,11 @@ func (m *TranscodeManager) deleteRemoteTranscode(ctx context.Context, sessionID,
 
 	deleteURL := transcodeNodeURL + "/transcode/" + sessionID
 	if !fence {
-		deleteURL += "?" + TranscodeStopFenceQueryParam + "=0"
+		query := url.Values{TranscodeStopFenceQueryParam: {"0"}}
+		if startID != "" {
+			query.Set(TranscodeStopStartIDQueryParam, startID)
+		}
+		deleteURL += "?" + query.Encode()
 	}
 	req, err := http.NewRequestWithContext(deleteCtx, http.MethodDelete, deleteURL, nil)
 	if err != nil {
@@ -1484,4 +1578,17 @@ func (m *TranscodeManager) CleanupOrphanedTranscodes() (int, error) {
 	m.inFlightMu.Unlock()
 
 	return CleanupOrphanedTranscodeDirs(m.runtimeConfig().TranscodeDir, active, MaxTokenTTL)
+}
+
+// ServePastEndOfStream answers a segment request past the media's end
+// (TranscodeSession.ServePastEndOfStream) and records where mediaFileID's
+// media ends (StreamEndRecorder), and reports whether it answered.
+func (m *TranscodeManager) ServePastEndOfStream(ctx context.Context, w http.ResponseWriter, session *TranscodeSession, mediaFileID int, name string, err error) bool {
+	if !session.ServePastEndOfStream(w, name, err) {
+		return false
+	}
+	if end, ok := session.LearnedStreamEnd(); ok && m != nil && m.StreamEndsFn != nil {
+		m.StreamEndsFn().Note(ctx, mediaFileID, end)
+	}
+	return true
 }

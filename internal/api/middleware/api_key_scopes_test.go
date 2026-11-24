@@ -53,10 +53,21 @@ func TestAPIKeyScopesAllow(t *testing.T) {
 		{"monitor user detail", monitor, http.MethodGet, "/api/v2/admin/users/42", true},
 		{"monitor user downloads summary", monitor, http.MethodGet, "/api/v2/admin/users/42/downloads/summary", true},
 		{"monitor download entries", monitor, http.MethodGet, "/api/v2/admin/downloads/entries", true},
+		{"monitor download capabilities", monitor, http.MethodGet, "/api/v2/admin/downloads/storage/capabilities", true},
 		{"monitor node summary", monitor, http.MethodGet, "/api/v2/admin/nodes/summary", true},
 		{"monitor events capabilities", monitor, http.MethodGet, "/api/v2/events/capabilities", true},
 		{"monitor catalog listing", monitor, http.MethodGet, "/api/v2/admin/catalog/items", true},
 		{"monitor catalog capabilities", monitor, http.MethodGet, "/api/v2/admin/catalog/capabilities", true},
+		{"monitor request list", monitor, http.MethodGet, "/api/v2/admin/requests?view=failed", true},
+		{"monitor request counts", monitor, http.MethodGet, "/api/v2/admin/requests/counts", true},
+		{"monitor request capabilities", monitor, http.MethodGet, "/api/v2/admin/requests/capabilities", true},
+		{"monitor request events", monitor, http.MethodGet, "/api/v2/admin/requests/1834729/events", true},
+		{"monitor request poster", monitor, http.MethodGet, "/api/v2/admin/requests/1834729/poster", true},
+		{"monitor denies request actions", monitor, http.MethodPost, "/api/v2/admin/requests/1834729/approve", false},
+		{"monitor denies request integrations", monitor, http.MethodGet, "/api/v2/admin/request-integrations", false},
+		{"monitor denies request settings", monitor, http.MethodGet, "/api/v2/admin/request-settings", false},
+		{"monitor denies request routes", monitor, http.MethodGet, "/api/v2/admin/request-routes", false},
+		{"monitor denies nested request paths", monitor, http.MethodGet, "/api/v2/admin/requests/a/b/events", false},
 		{"monitor denies item files", monitor, http.MethodGet, "/api/v2/admin/items/movie-1/files", false},
 		{"monitor denies catalog export", monitor, http.MethodPost, "/api/v2/admin/catalog/export", false},
 		{"monitor events ticket", monitor, http.MethodPost, "/api/v2/events/ws-ticket", true},
@@ -319,8 +330,9 @@ func TestAPIKeyMonitorScopeResponsesCarryNoDeploymentDetails(t *testing.T) {
 		t.Fatal(err)
 	}
 	denied := map[string]bool{"path": true, "file_path": true, "dir": true, "url": true, "public_url": true, "origin": true, "hostname": true, "storage_key": true, "error": true, "last_stats": true, "download_artifact_dir_override": true}
-	// Fields a handler withholds from scoped keys.
-	withheld := map[string]bool{"AdminDiskStats.path": true, "AdminDownloadPreparation.error": true}
+	// Fields a handler withholds from scoped keys. The catalog listing refuses
+	// file paths to a key without admin:catalog:paths.
+	withheld := map[string]bool{"AdminDiskStats.path": true, "AdminDownloadPreparation.error": true, "AdminCatalogItemVersion.file_path": true}
 
 	var walk func(owner string, schema json.RawMessage, seen map[string]bool, report func(string))
 	walk = func(owner string, schema json.RawMessage, seen map[string]bool, report func(string)) {
