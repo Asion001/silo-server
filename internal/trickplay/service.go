@@ -364,10 +364,10 @@ func (s *Service) classify(ctx context.Context, err error) (Outcome, time.Durati
 		s.storageFullAt.Store(&now)
 		return Released, releaseDelay
 	case mediasample.Classify(err).Permanent():
-		return Unusable, 0
+		return Damaged, 0
 	}
 	if failure, ok := errors.AsType[*ExtractError](err); ok && failure.Permanent {
-		return Unusable, 0
+		return Damaged, 0
 	}
 	return Failed, 0
 }
@@ -499,22 +499,13 @@ func (s *Service) generate(ctx context.Context, job *Job) (Published, error) {
 
 // sheetsToneMap is how a file's sheets convert HDR: nil for SDR, else
 // software tone mapping allowed, since it only handles thumbnail-sized
-// frames, with the base signal playback classifies the file's catalog facts
-// as. A candidate that playback would confirm by decoding frames first is
-// taken as it is, as thumbnails always have been best effort. A file the
-// facts cannot classify, such as a legacy row without Dolby Vision presence
-// flags, keeps the best-effort chains, except a Profile 5 one: its base is
-// not a signal any chain without its RPU can show, so it takes the Dolby
-// Vision signal and an RPU-applying executor.
+// frames, with the base signal tonemap.SampledFrameSource classifies. A file
+// it cannot classify keeps the best-effort chains.
 func sheetsToneMap(file *models.MediaFile) *mediasample.ToneMap {
 	if !tonemap.NeedsToneMap(file) {
 		return nil
 	}
-	source := tonemap.ResolveSource(tonemap.MetadataForFile(file)).Kind
-	if source == "" && file.PrimaryDVProfile() == 5 {
-		source = tonemap.SourceDolbyVision
-	}
-	return &mediasample.ToneMap{AllowSoftware: true, Source: source}
+	return &mediasample.ToneMap{AllowSoftware: true, Source: tonemap.SampledFrameSource(file)}
 }
 
 // toneMapKey names the HDR conversion of sheets made with toneMap, as

@@ -134,7 +134,7 @@ func (h *StreamHandler) HandleStream(w http.ResponseWriter, r *http.Request) {
 	}
 	setPlaybackSessionLogContext(r, sessionID)
 	if h.StreamDeny.Denied(r.Context(), sessionID) {
-		writePlaybackSessionEnded(w)
+		writeDeniedPlaybackSession(w, r, h.PlanStoreV3, sessionID)
 		return
 	}
 
@@ -345,7 +345,7 @@ func (h *StreamHandler) handleSubtitle(w http.ResponseWriter, r *http.Request) {
 	}
 	setPlaybackSessionLogContext(r, sessionID)
 	if h.StreamDeny.Denied(r.Context(), sessionID) {
-		writePlaybackSessionEnded(w)
+		writeDeniedPlaybackSession(w, r, h.PlanStoreV3, sessionID)
 		return
 	}
 
@@ -715,7 +715,7 @@ func (h *StreamHandler) SubtitleFonts(ctx context.Context, in SubtitleFontReques
 		lc.PlaybackSessionID = in.SessionID
 	}
 	if h.StreamDeny.Denied(ctx, in.SessionID) {
-		return nil, apiError(http.StatusGone, playbackSessionEndedErrorCode, "Playback session has ended")
+		return nil, deniedPlaybackSessionError(ctx, h.PlanStoreV3, in.SessionID)
 	}
 	session, claims, err := h.loadSidecarSession(ctx, in.Query.Get(streamTokenParam), in.SessionID, userID)
 	if err != nil {
@@ -758,7 +758,7 @@ func (h *StreamHandler) SubtitleFonts(ctx context.Context, in SubtitleFontReques
 	if !playback.IsASS(file.SubtitleTracks[embeddedIndex].Codec) {
 		return nil, apiError(http.StatusBadRequest, "bad_request", "Subtitle font bundles are only available for ASS/SSA tracks")
 	}
-	fonts, err := playback.ExtractAttachedSubtitleFonts(ctx, file.FilePath, h.ffmpegPath())
+	fonts, err := playback.ExtractAttachedSubtitleFonts(ctx, file.FilePath, h.ffmpegPath(), embeddedIndex, h.SubtitleCache)
 	if err != nil {
 		slog.WarnContext(ctx, "subtitle font extraction failed", "component", "api",
 			"file_id", file.ID, "track", trackIndex, "error", err)

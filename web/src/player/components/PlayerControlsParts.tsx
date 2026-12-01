@@ -1,5 +1,6 @@
 import { useRef, type ReactNode } from "react";
 import {
+  Flag,
   Info,
   MoreHorizontal,
   PictureInPicture2,
@@ -146,6 +147,7 @@ interface MoreMenuItemsProps {
   onToggleMarkerEdit?: () => void;
   /** Fill is unavailable because subtitles are burned into the picture. */
   videoFitLocked?: boolean;
+  onReportProblem?: () => void;
 }
 
 /** The less frequent controls, shared by the desktop More menu and the compact overflow. */
@@ -161,6 +163,7 @@ export function MoreMenuItems({
   markerEditActive,
   onToggleMarkerEdit,
   videoFitLocked = false,
+  onReportProblem,
 }: MoreMenuItemsProps) {
   const t = useT();
   return (
@@ -200,6 +203,16 @@ export function MoreMenuItems({
           onClick={() => {
             onTogglePiP();
             close();
+          }}
+        />
+      )}
+      {onReportProblem && (
+        <OverflowAction
+          icon={<Flag />}
+          label={t("web.issues.actions.reportProblem")}
+          onClick={() => {
+            close();
+            onReportProblem();
           }}
         />
       )}

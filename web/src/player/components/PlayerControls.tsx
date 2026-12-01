@@ -84,6 +84,8 @@ interface PlayerControlsProps {
   markerEditAvailable?: boolean;
   markerEditActive?: boolean;
   onToggleMarkerEdit?: () => void;
+  /** Opens "Report a problem" from the More menu. */
+  onReportProblem?: () => void;
   volume: number;
   muted: boolean;
   isFullscreen: boolean;
@@ -194,6 +196,7 @@ export function PlayerControls({
   markerEditAvailable = false,
   markerEditActive = false,
   onToggleMarkerEdit,
+  onReportProblem,
   volume,
   muted,
   isFullscreen,
@@ -685,6 +688,7 @@ export function PlayerControls({
                 markerEditActive={markerEditActive}
                 onToggleMarkerEdit={onToggleMarkerEdit}
                 videoFitLocked={videoFitLocked}
+                onReportProblem={onReportProblem}
               />
               {sleepTimer && (
                 <SleepTimerMenu
@@ -762,6 +766,7 @@ export function PlayerControls({
             markerEditActive={markerEditActive}
             onToggleMarkerEdit={onToggleMarkerEdit}
             videoFitLocked={videoFitLocked}
+            onReportProblem={onReportProblem}
           />
           {sleepTimer && (
             <OverflowAction
