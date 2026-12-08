@@ -1,3 +1,4 @@
+import type { SubtitleDynamicRange } from "@/lib/subtitleBrightness";
 import { useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import {
   AudioLines,
@@ -100,6 +101,7 @@ interface PlayerControlsProps {
   onVideoFitToggle: () => void;
   // Subtitles
   subtitleTracks: PlayerSubtitleInfo[];
+  activeDynamicRange?: SubtitleDynamicRange;
   activeSubtitleIndex: number | null;
   onSubtitleSelect: (index: number | null) => void;
   subtitleDelayMs: number;
@@ -206,6 +208,7 @@ export function PlayerControls({
   getAmbientSource,
   onVideoFitToggle,
   subtitleTracks,
+  activeDynamicRange,
   activeSubtitleIndex,
   onSubtitleSelect,
   subtitleDelayMs,
@@ -429,6 +432,7 @@ export function PlayerControls({
   const subtitleMenu = (
     <SubtitleMenu
       tracks={subtitleTracks}
+      activeDynamicRange={activeDynamicRange}
       preferredSubtitleLanguage={preferredSubtitleLanguage}
       activeIndex={activeSubtitleIndex}
       onSelect={onSubtitleSelect}

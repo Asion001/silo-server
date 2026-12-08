@@ -252,6 +252,8 @@ export function detectHDRFromMatchMedia(matchMediaFn: typeof matchMedia | undefi
   );
 }
 
+const NO_HDR10_SUPPORT: HDR10PlaybackSupport = { hevc: false, av1: false, maxFrameRate: 0 };
+
 /**
  * Probes the exact HDR10 progressive shapes (HEVC and AV1) Silo can deliver.
  * Deliberately independent of the `dynamic-range` media query: that query
@@ -264,7 +266,8 @@ export function detectHDRFromMatchMedia(matchMediaFn: typeof matchMedia | undefi
  */
 export async function probeHDR10PlaybackSupport(): Promise<HDR10PlaybackSupport> {
   if (typeof navigator === "undefined" || !navigator.mediaCapabilities) {
-    return { hevc: false, av1: false, maxFrameRate: 0 };
+    initialHDR10Answer = NO_HDR10_SUPPORT;
+    return NO_HDR10_SUPPORT;
   }
 
   const hevcDecodes = (configuration: MediaDecodingConfiguration) =>
@@ -297,10 +300,17 @@ export async function probeHDR10PlaybackSupport(): Promise<HDR10PlaybackSupport>
       HDR10_AV1_PROGRESSIVE_60FPS_CONFIGURATION,
     ),
   ]);
-  return { hevc: hevcRate > 0, av1: av1Rate > 0, maxFrameRate: Math.max(hevcRate, av1Rate) };
+  const support = {
+    hevc: hevcRate > 0,
+    av1: av1Rate > 0,
+    maxFrameRate: Math.max(hevcRate, av1Rate),
+  };
+  initialHDR10Answer = support;
+  return support;
 }
 
 let initialHDR10Probe: Promise<HDR10PlaybackSupport> | null = null;
+let initialHDR10Answer: HDR10PlaybackSupport | null = null;
 let maxDecodeResolutionProbe: Promise<string> | null = null;
 let maxDecodeResolutionAnswer: string | null = null;
 
@@ -350,6 +360,7 @@ export function prewarmCodecDetection(): Promise<HDR10PlaybackSupport> {
 
 export function resetCodecDetectionForTests(): void {
   initialHDR10Probe = null;
+  initialHDR10Answer = null;
   maxDecodeResolutionProbe = null;
   maxDecodeResolutionAnswer = null;
 }
@@ -512,11 +523,50 @@ export interface SettledWebCapabilityProbe extends WebCapabilityProbe {
   settled: boolean;
 }
 
+function applySettledProbeAnswers(
+  base: WebCapabilityProbe,
+  hdr10Support: HDR10PlaybackSupport,
+  maxResolution: string,
+): SettledWebCapabilityProbe {
+  const progressiveCodecsVideo = [...base.progressiveCodecsVideo];
+  // Exact HDR probes can establish a progressive codec even when the
+  // browser's generic MIME probe rejected a different profile/sample
+  // entry for the same codec family. Keep that evidence scoped away
+  // from original and HLS.
+  if (hdr10Support.hevc && !progressiveCodecsVideo.includes("hevc")) {
+    progressiveCodecsVideo.push("hevc");
+  }
+  if (hdr10Support.av1 && !progressiveCodecsVideo.includes("av1")) {
+    progressiveCodecsVideo.push("av1");
+  }
+  return {
+    ...base,
+    settled: true,
+    maxResolution,
+    progressiveCodecsVideo,
+    hdrDetails: {
+      ...base.hdrDetails,
+      ...(hdr10Support.maxFrameRate > 0
+        ? {
+            hdr10: true,
+            hdr10_max_width: 3840,
+            hdr10_max_height: 2160,
+            hdr10_max_frame_rate: hdr10Support.maxFrameRate,
+            hdr10_max_bitrate_kbps: 80_000,
+          }
+        : {}),
+    },
+  };
+}
+
 export function useCodecDetection(): SettledWebCapabilityProbe {
-  const [capabilities, setCapabilities] = useState<SettledWebCapabilityProbe>(() => ({
-    ...probeWebCapabilities(),
-    settled: false,
-  }));
+  const [capabilities, setCapabilities] = useState<SettledWebCapabilityProbe>(() => {
+    const base = probeWebCapabilities();
+    if (initialHDR10Answer !== null && maxDecodeResolutionAnswer !== null) {
+      return applySettledProbeAnswers(base, initialHDR10Answer, maxDecodeResolutionAnswer);
+    }
+    return { ...base, settled: false };
+  });
 
   useEffect(() => {
     let disposed = false;
@@ -525,51 +575,38 @@ export function useCodecDetection(): SettledWebCapabilityProbe {
       typeof matchMedia === "undefined"
         ? []
         : [matchMedia("(dynamic-range: high)"), matchMedia("(video-dynamic-range: high)")];
-    const refresh = (hdr10Probe: Promise<HDR10PlaybackSupport>) => {
+    const refresh = (hdr10Probe: Promise<HDR10PlaybackSupport>, forceReset = true) => {
       const generation = ++probeGeneration;
-      const next = probeWebCapabilities();
-      setCapabilities({ ...next, settled: false });
+      if (forceReset) {
+        const next = probeWebCapabilities();
+        setCapabilities({ ...next, settled: false });
+      }
 
       const probes = Promise.all([hdr10Probe, maxDecodeResolutionWithDeadline()]);
       void probes.then(([hdr10Support, maxResolution]) => {
         if (disposed || generation !== probeGeneration) return;
-        const hdr10 = hdr10Support.maxFrameRate > 0;
-        setCapabilities((current) => {
-          const progressiveCodecsVideo = [...current.progressiveCodecsVideo];
-          // Exact HDR probes can establish a progressive codec even when the
-          // browser's generic MIME probe rejected a different profile/sample
-          // entry for the same codec family. Keep that evidence scoped away
-          // from original and HLS.
-          if (hdr10Support.hevc && !progressiveCodecsVideo.includes("hevc")) {
-            progressiveCodecsVideo.push("hevc");
-          }
-          if (hdr10Support.av1 && !progressiveCodecsVideo.includes("av1")) {
-            progressiveCodecsVideo.push("av1");
-          }
-
-          return {
-            ...current,
-            settled: true,
-            maxResolution,
-            progressiveCodecsVideo,
-            hdrDetails: {
-              ...current.hdrDetails,
-              ...(hdr10
-                ? {
-                    hdr10: true,
-                    hdr10_max_width: 3840,
-                    hdr10_max_height: 2160,
-                    hdr10_max_frame_rate: hdr10Support.maxFrameRate,
-                    hdr10_max_bitrate_kbps: 80_000,
-                  }
-                : {}),
-            },
-          };
-        });
+        setCapabilities((current) =>
+          applySettledProbeAnswers(current, hdr10Support, maxResolution),
+        );
       });
     };
-    refresh(prewarmCodecDetection());
-    const refreshForOutputChange = () => refresh(probeHDR10PlaybackSupport());
+    // When prewarming has already settled both async probes before mount,
+    // avoid resetting `settled` back to false (which would stall start).
+    const hdr10Answer = initialHDR10Answer;
+    const resolutionAnswer = maxDecodeResolutionAnswer;
+    if (hdr10Answer === null || resolutionAnswer === null) {
+      refresh(prewarmCodecDetection(), false);
+    } else {
+      // The answers can land after the state initializer ran but before this
+      // effect, which leaves the state unsettled with nothing left to settle
+      // it; playback start waits on `settled`.
+      setCapabilities((current) =>
+        current.settled
+          ? current
+          : applySettledProbeAnswers(current, hdr10Answer, resolutionAnswer),
+      );
+    }
+    const refreshForOutputChange = () => refresh(probeHDR10PlaybackSupport(), true);
     for (const query of queries) {
       if (typeof query.addEventListener === "function")
         query.addEventListener("change", refreshForOutputChange);

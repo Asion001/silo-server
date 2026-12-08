@@ -1,6 +1,5 @@
 import { CircleAlert } from "lucide-react";
 import "@/styles/player-hud.css";
-import { isTransientV2Error } from "@/api/v2/request";
 import { isSourceFallbackReason } from "@/api/v2/watchTogetherSourceFallback";
 import { readWatchTogetherCapabilities } from "@/api/v2/watchTogetherCapabilities";
 import { playbackCapabilitiesV2 } from "../start-v2";
@@ -18,7 +17,7 @@ import { patchVersionMarkers, resolveActiveVersionMarkers } from "../utils/watch
 import { VideoPlayer } from "./VideoPlayer";
 import { PlayerLoadingCover } from "./PlayerLoadingCover";
 import { fetchWatchDetail } from "@/hooks/queries/items";
-import { useWatchTrickplay } from "@/hooks/queries/trickplay";
+import { useDeferredWatchTrickplay } from "../hooks/useDeferredTrickplayReady";
 import { itemKeys } from "@/hooks/queries/keys";
 import { useWatchPlaybackController } from "@/playback/watchPlaybackContext";
 import { useWatchTogetherRoomConnection } from "../hooks/useWatchTogetherRoomConnection";
@@ -348,17 +347,16 @@ function WatchPagePlayer({
     session.versionPinned(),
   );
   const trickplayAvailable = activePlaybackVersion?.trickplay_available === true;
-  const trickplayQuery = useWatchTrickplay(
+  const {
+    query: trickplayQuery,
+    trickplay,
+    markReady: markTrickplayReady,
+  } = useDeferredWatchTrickplay(
     contentId,
     session.mediaFileId ?? undefined,
+    session.sessionId,
     trickplayAvailable,
   );
-  // A failed refresh retains query data. A terminal response withdraws the
-  // cached previews; transient failures keep them until the query recovers.
-  const trickplay =
-    trickplayAvailable && (!trickplayQuery.isError || isTransientV2Error(trickplayQuery.error))
-      ? (trickplayQuery.data ?? null)
-      : null;
   const refetchTrickplay = trickplayQuery.refetch;
   const lastTrickplayRefresh = useRef<{ fileId: number | null; at: number } | null>(null);
   const trickplayRefreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -443,10 +441,11 @@ function WatchPagePlayer({
       // previous request's: reporting it under the new one would carry its
       // pause, end or position into the item that replaced it.
       if (!ownsTransport()) return;
+      if (state.playing) markTrickplayReady();
       updatePlaybackState(state.currentTime, state.playing);
       onPlaybackStateChange?.(state);
     },
-    [onPlaybackStateChange, ownsTransport, updatePlaybackState],
+    [markTrickplayReady, onPlaybackStateChange, ownsTransport, updatePlaybackState],
   );
 
   useEffect(() => {
@@ -508,7 +507,8 @@ function WatchPagePlayer({
     const activeVersion = playbackVersions.find(
       (version) => version.file_id === session.mediaFileId,
     );
-    if (!activeVersion || (activeVersion.chapters?.length ?? 0) > 0) {
+    // Only refetch when chapter data is absent (explicit [] means none exist).
+    if (!activeVersion || activeVersion.chapters != null) {
       return;
     }
 
