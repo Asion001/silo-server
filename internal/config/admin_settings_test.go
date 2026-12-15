@@ -34,6 +34,10 @@ func TestNormalizeAdminSettingRejectsInvalidValues(t *testing.T) {
 		key   string
 		value string
 	}{
+		{key: "playback.new_profile_subtitles", value: `{"playback.subtitle_mode":"sometimes"}`},
+		{key: "playback.new_profile_subtitles", value: `{"playback.subtitle_appearance":{"textOpacity":0}}`},
+		{key: "playback.new_profile_subtitles", value: `{"playback.audio_language":"en"}`},
+		{key: "playback.new_profile_subtitles", value: `{"playback.show_forced_subtitles":true,"playback.show_forced_subtitles":false}`},
 		{key: "direct_connections.enabled", value: "maybe"},
 		{key: "direct_connections.port_mapping", value: "maybe"},
 		{key: "direct_connections.stun_servers", value: "example.com:0"},
@@ -229,5 +233,38 @@ func TestValidateAdminSettingsRequiresDurableRedisTransport(t *testing.T) {
 	values["redis.url"] = "not-a-url"
 	if err := ValidateAdminSettings(values); err == nil {
 		t.Fatal("ValidateAdminSettings() accepted a malformed Redis URL")
+	}
+}
+
+func TestNormalizeAdminSettingTranscodePreset(t *testing.T) {
+	if got := adminSettingDefaults[PlaybackTranscodePresetSettingKey]; got != DefaultPlaybackTranscodePreset {
+		t.Fatalf("adminSettingDefaults[%q] = %q, want %q", PlaybackTranscodePresetSettingKey, got, DefaultPlaybackTranscodePreset)
+	}
+	if got := PlaybackTranscodePreset(""); got != DefaultPlaybackTranscodePreset {
+		t.Fatalf("PlaybackTranscodePreset(\"\") = %q, want %q", got, DefaultPlaybackTranscodePreset)
+	}
+	for input, want := range map[string]string{
+		"speed":      "speed",
+		"  QUALITY ": "quality",
+		"Balanced":   "balanced",
+	} {
+		got, err := NormalizeAdminSetting(PlaybackTranscodePresetSettingKey, input)
+		if err != nil {
+			t.Fatalf("NormalizeAdminSetting(%q) error = %v", input, err)
+		}
+		if got != want {
+			t.Fatalf("NormalizeAdminSetting(%q) = %q, want %q", input, got, want)
+		}
+	}
+	for _, invalid := range []string{"", "ultra"} {
+		if _, err := NormalizeAdminSetting(PlaybackTranscodePresetSettingKey, invalid); err == nil {
+			t.Fatalf("NormalizeAdminSetting(%q) accepted invalid transcode preset", invalid)
+		}
+	}
+	effective := EffectiveAdminSettings(map[string]string{
+		PlaybackTranscodePresetSettingKey: " Quality ",
+	})
+	if got := effective[PlaybackTranscodePresetSettingKey]; got != "quality" {
+		t.Fatalf("EffectiveAdminSettings(Quality) = %q, want %q", got, "quality")
 	}
 }
