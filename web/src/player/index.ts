@@ -19,10 +19,13 @@ export type {
   PlayerPlaybackStateChange,
   PlayerPlaybackTransport,
   PlayerSleepTimer,
+  PlayerLiveMode,
+  PlayerStartFailure,
   PlaybackStartTrigger,
   SeriesContext,
   EpisodeRef,
   IntroSkipMode,
   SubtitleMode,
   ResumeHints,
+  PlayerReturnTarget,
 } from "./types";

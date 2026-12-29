@@ -15,6 +15,7 @@ import {
   episodeKeys,
   favoriteKeys,
   historyKeys,
+  isTitlePageRecapKey,
   itemKeys,
   libraryCollectionKeys,
   personKeys,
@@ -150,6 +151,14 @@ export function cancelItemDetailQueries(queryClient: QueryClient, itemId: string
   return queryClient.cancelQueries({
     predicate: (query) => isItemDetailQueryKey(query.queryKey, itemId),
   });
+}
+
+// Invalidation alone joins an unfinished first read, which can still return
+// the list from before the series changed.
+export async function refreshUnlinkedEpisodeFiles(queryClient: QueryClient) {
+  const filters = { queryKey: adminKeys.unlinkedEpisodeFiles() };
+  await queryClient.cancelQueries(filters);
+  await queryClient.invalidateQueries(filters);
 }
 
 // dropInactiveWatchDetail drops a closed player's cached watch detail for an
@@ -321,11 +330,7 @@ function listedChildIds(data: unknown): string[] {
 // cached seasons are related even when nothing cached links the item to them;
 // the series' other episodes are not, since one episode's change doesn't move
 // them.
-export function relatedItemIds(
-  queryClient: QueryClient,
-  itemId: string,
-  seriesId?: string,
-): Set<string> {
+function relatedItemIds(queryClient: QueryClient, itemId: string, seriesId?: string): Set<string> {
   // Index season identities before the links, then walk them, so a
   // series with many cached seasons and episodes costs two cache scans,
   // not one per item.
@@ -482,7 +487,10 @@ function shouldInvalidateMediaSurfaceQuery(
     return options.libraryId === undefined || queryKey[2] === options.libraryId;
   }
 
-  if (MEDIA_SURFACE_PREFIXES.some((prefix) => queryKeyStartsWith(queryKey, prefix))) {
+  if (
+    isTitlePageRecapKey(queryKey) ||
+    MEDIA_SURFACE_PREFIXES.some((prefix) => queryKeyStartsWith(queryKey, prefix))
+  ) {
     return true;
   }
 

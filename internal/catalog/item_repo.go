@@ -240,6 +240,7 @@ const (
 var itemColumnNames = []string{
 	"content_id", "type", "title", "sort_title", "default_metadata_language", "original_title", "year", "genres",
 	"content_rating", "runtime", "overview", "tagline",
+	childColumnOverviewLanguage, columnTaglineLanguage,
 	"rating_imdb", "rating_tmdb", "rating_rt_critic", "rating_rt_audience",
 	"imdb_id", "tmdb_id", "tvdb_id",
 	"poster_path", "poster_source_path", "poster_thumbhash", "backdrop_path", "backdrop_source_path", "backdrop_thumbhash", "logo_path", "logo_source_path",
@@ -302,17 +303,6 @@ func qualifiedItemColumns(alias string) string {
 	return joinItemColumns(alias)
 }
 
-// qualifiedItemColumnRefs renders plain alias-qualified column references
-// without COALESCE or AS aliases, for contexts like GROUP BY where output
-// aliases are invalid.
-func qualifiedItemColumnRefs(alias string) string {
-	refs := make([]string, len(itemColumnNames))
-	for i, col := range itemColumnNames {
-		refs[i] = alias + "." + col
-	}
-	return strings.Join(refs, ", ")
-}
-
 func qualifiedListItemColumns(alias string) string {
 	exprs := make([]string, len(itemColumnNames))
 	for i, col := range itemColumnNames {
@@ -341,6 +331,8 @@ func scanItem(row pgx.Row) (*models.MediaItem, error) {
 		&item.Runtime,
 		&item.Overview,
 		&item.Tagline,
+		&item.OverviewLanguage,
+		&item.TaglineLanguage,
 		&item.RatingIMDB,
 		&item.RatingTMDB,
 		&item.RatingRTCritic,
@@ -422,6 +414,8 @@ func listItemScanDests(item *models.MediaItem) []any {
 		&item.Runtime,
 		&item.Overview,
 		&item.Tagline,
+		&item.OverviewLanguage,
+		&item.TaglineLanguage,
 		&item.RatingIMDB,
 		&item.RatingTMDB,
 		&item.RatingRTCritic,
@@ -570,13 +564,21 @@ func (r *ItemRepository) UpsertTx(ctx context.Context, tx pgx.Tx, item *models.M
 	return r.upsert(ctx, tx, item)
 }
 
+// UpsertPreservingArtworkTx is UpsertTx for a write that chose no artwork: an
+// existing row keeps every artwork column it holds by then, so artwork another
+// writer stored since this one read the item survives.
+func (r *ItemRepository) UpsertPreservingArtworkTx(ctx context.Context, tx pgx.Tx, item *models.MediaItem) error {
+	_, err := r.writeItem(ctx, tx, item, true, true)
+	return err
+}
+
 // InsertIfAbsent inserts a new media item and leaves an existing row with the
 // same content_id untouched. It reports whether this call inserted the row, so
 // concurrent creators of a deterministic content_id can tell the winner apart
 // without overwriting metadata another writer already stored.
 func (r *ItemRepository) InsertIfAbsent(ctx context.Context, item *models.MediaItem) (bool, error) {
 	if r.searchIndexEvents.enqueueKnownDisabled(ctx) {
-		return r.writeItem(ctx, r.pool, item, false)
+		return r.writeItem(ctx, r.pool, item, false, false)
 	}
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -584,7 +586,7 @@ func (r *ItemRepository) InsertIfAbsent(ctx context.Context, item *models.MediaI
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	inserted, err := r.writeItem(ctx, tx, item, false)
+	inserted, err := r.writeItem(ctx, tx, item, false, false)
 	if err != nil {
 		return false, err
 	}
@@ -616,32 +618,13 @@ func (r *ItemRepository) SetEpisodeMetadataState(ctx context.Context, contentID 
 // untouched. It reports whether a row changed, and returns ErrItemNotFound when
 // no item has contentID. The condition is part of the UPDATE, so a match
 // another writer stores at the same time is kept; reading the item and then
-// calling Upsert would write the stale copy over it.
+// calling Upsert would write the stale copy over it. No search event is queued:
+// the search document never reads the status. The outer SELECT reads the
+// snapshot taken before the UPDATE, so it finds an item the UPDATE changed as
+// well as one it skipped.
 func (r *ItemRepository) SetStatusUnlessMatched(ctx context.Context, contentID, status string) (bool, error) {
-	if r.searchIndexEvents.enqueueKnownDisabled(ctx) {
-		return r.setStatusUnlessMatched(ctx, r.pool, contentID, status)
-	}
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return false, fmt.Errorf("begin media item status tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	changed, err := r.setStatusUnlessMatched(ctx, tx, contentID, status)
-	if err != nil {
-		return false, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return false, fmt.Errorf("commit media item status tx: %w", err)
-	}
-	return changed, nil
-}
-
-// setStatusUnlessMatched's outer SELECT reads the snapshot taken before the
-// UPDATE, so it finds an item the UPDATE changed as well as one it skipped.
-func (r *ItemRepository) setStatusUnlessMatched(ctx context.Context, querier itemStatusQuerier, contentID, status string) (bool, error) {
 	var exists, changed bool
-	err := querier.QueryRow(ctx, `
+	err := r.pool.QueryRow(ctx, `
 		WITH updated AS (
 			UPDATE media_items
 			SET status = $2, updated_at = NOW()
@@ -655,22 +638,11 @@ func (r *ItemRepository) setStatusUnlessMatched(ctx context.Context, querier ite
 	if !exists {
 		return false, ErrItemNotFound
 	}
-	if !changed {
-		return false, nil
-	}
-	if err := r.searchIndexEvents.EnqueueUpsert(ctx, querier, contentID); err != nil {
-		return false, fmt.Errorf("enqueueing catalog search upsert: %w", err)
-	}
-	return true, nil
-}
-
-type itemStatusQuerier interface {
-	itemExecer
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	return changed, nil
 }
 
 func (r *ItemRepository) upsert(ctx context.Context, execer itemExecer, item *models.MediaItem) error {
-	_, err := r.writeItem(ctx, execer, item, true)
+	_, err := r.writeItem(ctx, execer, item, true, false)
 	return err
 }
 
@@ -699,10 +671,11 @@ var itemArtworkAssignments = func() string {
 }()
 
 // writeItem inserts item and, when update is set, overwrites every mutable
-// field an existing row doesn't lock. It reports whether a row was written. An update
-// that leaves the item matched also clears match_ignored_at, since an
-// admin's ignore only means something while the item is unmatched.
-func (r *ItemRepository) writeItem(ctx context.Context, execer itemExecer, item *models.MediaItem, update bool) (bool, error) {
+// field an existing row doesn't lock, except its artwork when preserveArtwork
+// is set. It reports whether a row was written. An update that leaves the item
+// matched also clears match_ignored_at, since an admin's ignore only means
+// something while the item is unmatched.
+func (r *ItemRepository) writeItem(ctx context.Context, execer itemExecer, item *models.MediaItem, update, preserveArtwork bool) (bool, error) {
 	if item.ContentID == "" {
 		return false, fmt.Errorf("refusing to write media item with empty content_id")
 	}
@@ -727,7 +700,7 @@ func (r *ItemRepository) writeItem(ctx context.Context, execer itemExecer, item 
 			banner_path, banner_source_path, banner_thumbhash, thumb_path, thumb_source_path, thumb_thumbhash,
 			clearart_path, clearart_source_path, disc_path, disc_source_path,
 			digital_release_date, physical_release_date,
-			episode_labels
+			episode_labels, overview_language, tagline_language
 		) VALUES (
 			$1, $2, $3, $4, $5, $6, $7, $8,
 			$9, $10, $11, $12,
@@ -744,11 +717,15 @@ func (r *ItemRepository) writeItem(ctx context.Context, execer itemExecer, item 
 			$51, $52, $53, $54, $55, $56,
 			$57, $58, $59, $60,
 			$61, $62,
-			$63
+			$63, $64, $65
 		)`
 	conflict := `
 		ON CONFLICT (content_id) DO NOTHING`
 	if update {
+		artwork := itemArtworkAssignments + ","
+		if preserveArtwork {
+			artwork = ""
+		}
 		conflict = `
 		ON CONFLICT (content_id) DO UPDATE SET
 			type = EXCLUDED.type,
@@ -756,7 +733,7 @@ func (r *ItemRepository) writeItem(ctx context.Context, execer itemExecer, item 
 			imdb_id = EXCLUDED.imdb_id,
 			tmdb_id = EXCLUDED.tmdb_id,
 			tvdb_id = EXCLUDED.tvdb_id,
-			` + itemArtworkAssignments + `,
+			` + artwork + `
 			metadata_s3_path = EXCLUDED.metadata_s3_path,
 			metadata_etag = EXCLUDED.metadata_etag,
 			season_count = EXCLUDED.season_count,
@@ -844,6 +821,8 @@ func (r *ItemRepository) writeItem(ctx context.Context, execer itemExecer, item 
 		item.DigitalReleaseDate,
 		item.PhysicalReleaseDate,
 		item.EpisodeLabels,
+		item.OverviewLanguage,
+		item.TaglineLanguage,
 	)
 	if err != nil {
 		return false, fmt.Errorf("writing media item: %w", err)
@@ -1006,7 +985,7 @@ func (r *ItemRepository) buildGetByIDsWithAccessSQL(contentIDs []string, access 
 // maturity limits, and excluded media types.
 func itemAccessConditions(access AccessFilter, args *[]any, argIdx *int) []string {
 	var conditions []string
-	appendLibraryAccessConditions("mi.content_id", access, &conditions, args, argIdx)
+	appendDetailLibraryAccess("mi", access, &conditions, args, argIdx)
 	applyAccessFilter("mi", AccessFilter{MaturityLimits: access.MaturityLimits, ExcludedMediaTypes: access.ExcludedMediaTypes}, &conditions, args, argIdx)
 	return conditions
 }
@@ -1016,10 +995,9 @@ func itemAccessConditions(access AccessFilter, args *[]any, argIdx *int) []strin
 // library, so an item held only by the scanner's file removal grace is left
 // out (see InSomeLibraryWhere).
 func listedItemAccessConditions(access AccessFilter, args *[]any, argIdx *int) []string {
-	conditions := itemAccessConditions(access, args, argIdx)
-	if access.AllowedLibraryIDs == nil && len(access.DisabledLibraryIDs) == 0 {
-		conditions = append(conditions, InSomeLibraryWhere("mi.content_id"))
-	}
+	var conditions []string
+	ApplyListedLibraryAccessFilter("mi.content_id", access, &conditions, args, argIdx)
+	applyAccessFilter("mi", AccessFilter{MaturityLimits: access.MaturityLimits, ExcludedMediaTypes: access.ExcludedMediaTypes}, &conditions, args, argIdx)
 	return conditions
 }
 
@@ -1376,14 +1354,6 @@ func (r *ItemRepository) TitlesWithoutTMDBID(ctx context.Context, itemType strin
 		return nil, fmt.Errorf("iterating titles without a TMDB ID: %w", err)
 	}
 	return out, nil
-}
-
-// GetByTitleYearType finds a media item by exact title, year, and type match.
-// Used for dedup when external IDs are not available.
-// Returns ErrItemNotFound if no match.
-func (r *ItemRepository) GetByTitleYearType(ctx context.Context, title string, year int, itemType string) (*models.MediaItem, error) {
-	query := `SELECT ` + itemColumns + ` FROM media_items WHERE title = $1 AND year = $2 AND type = $3 LIMIT 1`
-	return scanItem(r.pool.QueryRow(ctx, query, title, year, itemType))
 }
 
 // Delete removes a media item by its content ID and returns S3 image
@@ -1978,6 +1948,15 @@ func scoreFuzzyTitleVariant(query string, queryTokens [][]rune, rawTitle string)
 	for i, token := range queryTokens {
 		matches[i] = bestFuzzyTokenMatch(token, titleTokens, joinedTitleTokens)
 	}
+	// The last word may still be being typed, so it also matches the start of
+	// a title word, as in the exact search: "g" for "Gate". That costs one
+	// edit, so "ravens gate" ranks "Raven's Gate" above "Raven's Gateway".
+	// Both rank above "Raven's Old Gate", because a title containing the query
+	// unbroken comes first, as it does in the exact search.
+	last := len(queryTokens) - 1
+	if (!matches[last].ok || matches[last].distance > 1) && beginsFuzzyToken(queryTokens[last], titleTokens) {
+		matches[last] = fuzzyTokenMatch{distance: 1, ok: true}
+	}
 	matched := make([]bool, len(queryTokens))
 	for i := 0; i < len(queryTokens); i++ {
 		if i+1 < len(queryTokens) && (!matches[i].ok || !matches[i+1].ok) && fuzzyTokensJoinable(queryTokens[i], queryTokens[i+1]) {
@@ -2048,15 +2027,28 @@ func bestFuzzyTokenMatch(token []rune, words, joined [][]rune) fuzzyTokenMatch {
 	return best
 }
 
+// beginsFuzzyToken reports whether a title word starts with token.
+func beginsFuzzyToken(token []rune, titleTokens [][]rune) bool {
+	return slices.ContainsFunc(titleTokens, func(word []rune) bool {
+		return len(word) >= len(token) && slices.Equal(word[:len(token)], token)
+	})
+}
+
 // bestFuzzyPairMatch matches two adjacent query words against one term split
 // into two parts, each part within its own word's typo allowance. Splitting
 // keeps a short word from being dropped: "ed wood" does not match "Wood", nor
-// "a spider" match "Spider".
+// "a spider" match "Spider". A word too short for a typo limits the pair to
+// one, or the other word's typos would hide that the short word is missing:
+// "ravens g" matched "Ravens' Big" as "ravensbi" and "g".
 func bestFuzzyPairMatch(first, second []rune, terms [][]rune) fuzzyTokenMatch {
 	firstEdits, secondEdits := fuzzyTokenMaxEdits(first), fuzzyTokenMaxEdits(second)
-	best := firstEdits + secondEdits + 1
+	maxEdits := firstEdits + secondEdits
+	if firstEdits == 0 || secondEdits == 0 {
+		maxEdits = min(maxEdits, 1)
+	}
+	best := maxEdits + 1
 	for _, term := range terms {
-		if absInt(len(term)-len(first)-len(second)) > firstEdits+secondEdits {
+		if absInt(len(term)-len(first)-len(second)) > maxEdits {
 			continue
 		}
 		for split := max(0, len(first)-firstEdits); split <= min(len(term), len(first)+firstEdits); split++ {
@@ -2069,7 +2061,7 @@ func bestFuzzyPairMatch(first, second []rune, terms [][]rune) fuzzyTokenMatch {
 			}
 		}
 	}
-	return fuzzyTokenMatch{distance: best, ok: best <= firstEdits+secondEdits}
+	return fuzzyTokenMatch{distance: best, ok: best <= maxEdits}
 }
 
 func joinAdjacentFuzzyTokens(tokens [][]rune) [][]rune {
@@ -2375,7 +2367,7 @@ func appendSearchScopeFilters(itemTypes []string, filter AccessFilter, condition
 	// the fuzzy fallback that share this helper used it. The helper emits
 	// independent EXISTS/NOT EXISTS subqueries keyed on mi.content_id and needs
 	// no JOIN, and as a listing it leaves out an item in no library.
-	appendListedLibraryAccessConditions("mi.content_id", filter, conditions, args, argIdx)
+	ApplyListedLibraryAccessFilter("mi.content_id", filter, conditions, args, argIdx)
 
 	applyAccessFilter("mi", AccessFilter{MaturityLimits: filter.MaturityLimits, ExcludedMediaTypes: filter.ExcludedMediaTypes}, conditions, args, argIdx)
 
@@ -2628,18 +2620,22 @@ func (r *ItemRepository) EnsureAccessible(ctx context.Context, contentID string,
 }
 
 func buildEnsureAccessibleSQL(contentID string, filter AccessFilter) (string, []any) {
-	var conditions []string
-	var args []any
-	argIdx := 1
+	args := []any{contentID}
+	argIdx := 2
+	conditions := append([]string{"mi.content_id = $1"}, itemAccessConditions(filter, &args, &argIdx)...)
+	return "SELECT 1 FROM media_items mi WHERE " + strings.Join(conditions, " AND ") + " LIMIT 1", args
+}
 
-	conditions = append(conditions, fmt.Sprintf("mi.content_id = $%d", argIdx))
-	args = append(args, contentID)
-	argIdx++
-
-	appendLibraryAccessConditions("mi.content_id", filter, &conditions, &args, &argIdx)
-	applyAccessFilter("mi", AccessFilter{MaturityLimits: filter.MaturityLimits, ExcludedMediaTypes: filter.ExcludedMediaTypes}, &conditions, &args, &argIdx)
-
-	return fmt.Sprintf("SELECT 1 FROM media_items mi WHERE %s LIMIT 1", strings.Join(conditions, " AND ")), args
+// Read the row and authorize it in one statement, including for unrestricted viewers.
+func (r *ItemRepository) getAccessibleByID(ctx context.Context, contentID string, filter AccessFilter) (*models.MediaItem, error) {
+	items, err := r.GetByIDsWithAccess(ctx, []string{contentID}, filter)
+	if err != nil {
+		return nil, err
+	}
+	if len(items) == 0 {
+		return nil, ErrItemNotFound
+	}
+	return items[0], nil
 }
 
 // EnsureAccessibleIDs is the batch form of EnsureAccessible: it returns the set
@@ -2649,10 +2645,19 @@ func buildEnsureAccessibleSQL(contentID string, filter AccessFilter) (string, []
 // not accessible (mirrors EnsureAccessible returning ErrItemNotFound). Used by
 // GetItemDetailsByIDs to avoid a per-item EnsureAccessible fan-out.
 func (r *ItemRepository) EnsureAccessibleIDs(ctx context.Context, contentIDs []string, filter AccessFilter) (map[string]bool, error) {
-	return ensureAccessibleIDs(ctx, r.pool, contentIDs, filter)
+	return ensureAccessibleIDs(ctx, r.pool, contentIDs, filter, false)
 }
 
-func ensureAccessibleIDs(ctx context.Context, db rowQuerier, contentIDs []string, filter AccessFilter) (map[string]bool, error) {
+// EnsureListedIDs is EnsureAccessibleIDs for a listing: with no library
+// restriction it also requires a library membership (InSomeLibraryWhere), so
+// an item the file removal grace holds is left out, as library pages leave it
+// out. A personal list page read from a SQLite user store checks its entries
+// with it.
+func (r *ItemRepository) EnsureListedIDs(ctx context.Context, contentIDs []string, filter AccessFilter) (map[string]bool, error) {
+	return ensureAccessibleIDs(ctx, r.pool, contentIDs, filter, true)
+}
+
+func ensureAccessibleIDs(ctx context.Context, db rowQuerier, contentIDs []string, filter AccessFilter, listed bool) (map[string]bool, error) {
 	result := make(map[string]bool, len(contentIDs))
 	if len(contentIDs) == 0 {
 		return result, nil
@@ -2663,7 +2668,7 @@ func ensureAccessibleIDs(ctx context.Context, db rowQuerier, contentIDs []string
 		return result, nil
 	}
 
-	query, args := buildEnsureAccessibleIDsSQL(contentIDs, filter)
+	query, args := buildEnsureAccessibleIDsSQL(contentIDs, filter, listed)
 	rows, err := db.Query(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("checking items access: %w", err)
@@ -2680,19 +2685,15 @@ func ensureAccessibleIDs(ctx context.Context, db rowQuerier, contentIDs []string
 	return result, rows.Err()
 }
 
-func buildEnsureAccessibleIDsSQL(contentIDs []string, filter AccessFilter) (string, []any) {
-	var conditions []string
-	var args []any
-	argIdx := 1
-
-	conditions = append(conditions, fmt.Sprintf("mi.content_id = ANY($%d)", argIdx))
-	args = append(args, contentIDs)
-	argIdx++
-
-	appendLibraryAccessConditions("mi.content_id", filter, &conditions, &args, &argIdx)
-	applyAccessFilter("mi", AccessFilter{MaturityLimits: filter.MaturityLimits, ExcludedMediaTypes: filter.ExcludedMediaTypes}, &conditions, &args, &argIdx)
-
-	return fmt.Sprintf("SELECT mi.content_id FROM media_items mi WHERE %s", strings.Join(conditions, " AND ")), args
+func buildEnsureAccessibleIDsSQL(contentIDs []string, filter AccessFilter, listed bool) (string, []any) {
+	args := []any{contentIDs}
+	argIdx := 2
+	build := itemAccessConditions
+	if listed {
+		build = listedItemAccessConditions
+	}
+	conditions := append([]string{"mi.content_id = ANY($1)"}, build(filter, &args, &argIdx)...)
+	return "SELECT mi.content_id FROM media_items mi WHERE " + strings.Join(conditions, " AND "), args
 }
 
 // GetItemsInLibrary returns a membership map for the provided content IDs within
@@ -3020,19 +3021,18 @@ func (r *ItemRepository) UpdateMetadataTx(ctx context.Context, tx pgx.Tx, conten
 			argIdx++
 		}
 	}
-	addIntArray := func(col string, val *[]int) {
-		if val != nil {
-			setClauses = append(setClauses, fmt.Sprintf("%s = $%d", col, argIdx))
-			args = append(args, *val)
-			argIdx++
-		}
-	}
 
 	addString("title", upd.Title)
 	addString("sort_title", upd.SortTitle)
 	addString("original_title", upd.OriginalTitle)
 	addString("overview", upd.Overview)
+	if upd.Overview != nil {
+		setClauses = append(setClauses, keepTextLanguageSQL(childColumnOverviewLanguage, childColumnOverview, argIdx-1))
+	}
 	addString("tagline", upd.Tagline)
+	if upd.Tagline != nil {
+		setClauses = append(setClauses, keepTextLanguageSQL(columnTaglineLanguage, childColumnTagline, argIdx-1))
+	}
 	addString("content_rating", upd.ContentRating)
 	if upd.ContentRating != nil {
 		// content_rating_age is derived, so an edit that changes the rating
@@ -3071,7 +3071,12 @@ func (r *ItemRepository) UpdateMetadataTx(ctx context.Context, tx pgx.Tx, conten
 	addString("imdb_id", upd.ImdbID)
 	addString("tmdb_id", upd.TmdbID)
 	addString("tvdb_id", upd.TvdbID)
-	addIntArray("locked_fields", upd.LockedFields)
+	if upd.changesLocks() {
+		var clause string
+		clause, args = upd.lockedFieldsClause(args, func(fields []int) []int { return append([]int{}, fields...) })
+		setClauses = append(setClauses, clause)
+		argIdx = len(args) + 1
+	}
 	addString("poster_path", upd.PosterPath)
 	if upd.PosterPath != nil && upd.PosterSourcePath == nil {
 		// An explicit poster override invalidates the provider-origin source
@@ -3118,7 +3123,7 @@ func (r *ItemRepository) UpdateMetadataTx(ctx context.Context, tx pgx.Tx, conten
 	if tag.RowsAffected() == 0 {
 		return ErrItemNotFound
 	}
-	if upd.Runtime != nil || upd.LockedFields != nil {
+	if upd.Runtime != nil || upd.changesLocks() {
 		// Removing the runtime lock restores the file-derived value even
 		// when an unchanged audiobook will be skipped by the next scan.
 		if _, err := tx.Exec(ctx, `SELECT refresh_audiobook_runtime(ARRAY[$1]::text[])`, contentID); err != nil {
@@ -3153,6 +3158,9 @@ func (r *ItemRepository) UpdateMetadataTx(ctx context.Context, tx pgx.Tx, conten
 		if err := syncEditedProviderIDTx(ctx, tx, contentID, edited.provider, *edited.value); err != nil {
 			return err
 		}
+	}
+	if !upd.touchesSearchDocument() {
+		return nil
 	}
 	if err := r.searchIndexEvents.EnqueueUpsert(ctx, tx, contentID); err != nil {
 		return fmt.Errorf("enqueueing catalog search metadata update: %w", err)
