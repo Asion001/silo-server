@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Silo-Server/silo-server/internal/fspath"
 	"github.com/Silo-Server/silo-server/internal/lang"
 	"github.com/Silo-Server/silo-server/internal/models"
 )
@@ -43,6 +44,10 @@ type PreparedAudioTrack struct {
 	Language       string `json:"language,omitempty"`
 	Title          string `json:"title,omitempty"`
 	Default        bool   `json:"default,omitempty"`
+	// InputPath is the file of an external audio track, which the prepared
+	// encode opens as its own input. SourceIndex is then the track's position
+	// in models.MediaFile.AudioTracks, not an ordinal of the video.
+	InputPath string `json:"input_path,omitempty"`
 }
 
 // PreparedSubtitleTrack is one embedded text subtitle converted to MP4 timed
@@ -98,9 +103,12 @@ func PlanPreparedTracks(file *models.MediaFile, targetCodecAudio string, audioTr
 	}
 	defaultIndex := preparedDefaultAudioIndex(file, audioTrackIndex)
 	for i, track := range file.AudioTracks {
-		// The prepared encode maps each track from the source file; an
-		// external audio file is not in it.
-		if track.External || !AudioTrackDecodable(file.AudioTracks, i, file.CodecAudio) {
+		if !AudioTrackDecodable(file.AudioTracks, i, file.CodecAudio) {
+			continue
+		}
+		// An external audio file joins the encode as an input of its own.
+		inputPath := track.ExternalPath(file.FilePath)
+		if track.External && inputPath == "" {
 			continue
 		}
 		codec := PreparedAudioAAC
@@ -118,6 +126,7 @@ func PlanPreparedTracks(file *models.MediaFile, targetCodecAudio string, audioTr
 			Language:       track.Language,
 			Title:          track.EmbeddedTitle,
 			Default:        i == defaultIndex,
+			InputPath:      inputPath,
 		})
 	}
 	for i, track := range file.SubtitleTracks {
@@ -226,7 +235,14 @@ func PreparedSubtitleSidecarFormat(codec string) string {
 func appendPreparedTrackArgs(args []string, opts TranscodeOpts) []string {
 	plan := opts.PreparedTracks
 	args = appendPreparedVideoMap(args, opts)
+	externalInput := 0
 	for _, track := range plan.Audio {
+		if track.InputPath != "" {
+			// Inputs follow the video in plan order (appendPreparedExternalInputs).
+			externalInput++
+			args = append(args, "-map", fmt.Sprintf("%d:a:0", externalInput))
+			continue
+		}
 		args = append(args, "-map", fmt.Sprintf("0:a:%d", track.SourceIndex))
 	}
 	for _, track := range plan.Subtitles {
@@ -302,4 +318,22 @@ func preparedDisposition(isDefault, forced, hearingImpaired bool) string {
 		return "0"
 	}
 	return strings.Join(flags, "+")
+}
+
+// appendPreparedExternalInputs opens the external audio files of a prepared
+// plan as inputs 1, 2, ... after the video, in plan order.
+func appendPreparedExternalInputs(args []string, plan *PreparedTracks) []string {
+	if plan == nil {
+		return args
+	}
+	for _, track := range plan.Audio {
+		if track.InputPath == "" {
+			continue
+		}
+		if !fspath.IsRelayed(track.InputPath) {
+			args = append(args, ffmpegProtocolWhitelistArg, ffmpegProtocolFile, ffmpegFormatWhitelistArg, externalAudioFormatWhitelist())
+		}
+		args = append(args, "-i", track.InputPath)
+	}
+	return args
 }

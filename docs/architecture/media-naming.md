@@ -225,4 +225,6 @@ and its `file_name` relative to the video's folder, so an external track's index
 FFmpeg `0:a:N` ordinal. A changed set of sidecars re-probes the video. Only an HLS route plays an
 external track: FFmpeg opens the sidecar as a second input, seeked like the video, and maps its
 first audio stream. The original file and progressive remux carry one file and are not offered
-for it, and prepared downloads leave external tracks out.
+for it. A prepared download (multi-track MP4) carries every external track too: each sidecar is
+an extra FFmpeg input mapped in track order, so the offline manifest's audio list and the file's
+streams line up without client changes.

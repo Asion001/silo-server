@@ -1369,6 +1369,7 @@ func (s *Server) handleDownloadPrepare(w http.ResponseWriter, r *http.Request) {
 	defer func() { _ = source.Close() }()
 	opts := req.TranscodeOpts(cfg.Playback.FFmpegPath, cfg.Playback.HWAccel, cfg.Playback.HWDevice, s.ffmpegSink)
 	opts.InputPath = source.Input()
+	opts.PreparedTracks = nodePreparedExternalAudio(req.InputPath, opts.InputPath, opts.PreparedTracks)
 	opts.ToneMapSourceRevision = toneMapRevisionOnNode(opts.ToneMapSourceRevision, source)
 	artifactRoot := s.artifactRoot
 	if err := os.MkdirAll(artifactRoot, 0o755); err != nil {
@@ -3637,4 +3638,24 @@ func nodeExternalAudioPath(serverVideoPath, serverAudioPath, nodeVideoPath strin
 		return ""
 	}
 	return filepath.Join(filepath.Dir(nodeVideoPath), rel)
+}
+
+// nodePreparedExternalAudio places a prepared plan's external audio files
+// beside the node's path of the video. A file it can't place keeps the
+// server's path, which a node on the same storage can still open.
+func nodePreparedExternalAudio(serverVideoPath, nodeVideoPath string, plan *playback.PreparedTracks) *playback.PreparedTracks {
+	if plan == nil {
+		return nil
+	}
+	out := *plan
+	out.Audio = slices.Clone(plan.Audio)
+	for i, track := range out.Audio {
+		if track.InputPath == "" {
+			continue
+		}
+		if placed := nodeExternalAudioPath(serverVideoPath, track.InputPath, nodeVideoPath); placed != "" {
+			out.Audio[i].InputPath = placed
+		}
+	}
+	return &out
 }

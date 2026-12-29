@@ -52,13 +52,21 @@ func TestOriginalNeverPlaysExternalAudio(t *testing.T) {
 	}
 }
 
-func TestPreparedTracksLeaveOutExternalAudio(t *testing.T) {
+func TestPreparedTracksCarryExternalAudio(t *testing.T) {
 	file := &models.MediaFile{FilePath: "/media/Film.mkv", CodecAudio: "aac", AudioTracks: []models.AudioTrack{
 		{Codec: "aac", Language: "en"},
 		{Codec: "aac", Language: "uk", External: true, FileName: "Film.uk.m4a"},
+		{Codec: "aac", Language: "fr"},
 	}}
-	plan := PlanPreparedTracks(file, PreparedAudioCopy, 0)
-	if len(plan.Audio) != 1 || plan.Audio[0].SourceIndex != 0 {
-		t.Fatalf("prepared audio = %+v, want only the embedded track", plan.Audio)
+	plan := PlanPreparedTracks(file, PreparedAudioCopy, 1)
+	if len(plan.Audio) != 3 || plan.Audio[1].InputPath != "/media/Film.uk.m4a" || !plan.Audio[1].Default {
+		t.Fatalf("prepared audio = %+v, want the external track as the default second track", plan.Audio)
+	}
+	args := buildPrepareFileArgs(TranscodeOpts{InputPath: file.FilePath, TargetCodecVideo: "copy", TargetCodecAudio: PreparedAudioCopy, PreparedTracks: plan}, "/out/a.mp4")
+	joined := strings.Join(args, " ")
+	for _, want := range []string{"-i /media/Film.uk.m4a", "-map 0:a:0 -map 1:a:0 -map 0:a:2"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("args missing %q: %s", want, joined)
+		}
 	}
 }
