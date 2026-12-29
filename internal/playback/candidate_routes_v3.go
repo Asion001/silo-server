@@ -120,6 +120,10 @@ func (p *candidatePlannerV3) progressiveCandidate(c candidateV3) *PlannerResultV
 	if !f.remuxActive || !f.remuxSubtitleOK || c.video == candidateServerStripV3 && !f.stripProgressive {
 		return nil
 	}
+	// The progressive remux reads one file; HLS carries an external track.
+	if p.file.ExternalAudioPath(p.input.AudioTrackIndex) != "" {
+		return nil
+	}
 	channels := 0
 	if a.progressiveConverts {
 		channels = a.progressiveAACChannels

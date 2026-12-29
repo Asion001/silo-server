@@ -271,6 +271,13 @@ type TranscodeOpts struct {
 	// subtitle-free layout that older artifacts were encoded with.
 	PreparedTracks  *PreparedTracks
 	AudioTrackIndex int // -1 = default (first track), >= 0 = specific track
+	// AudioInputPath, when set, is the external audio file the selected
+	// track comes from: FFmpeg opens it as a second input and maps its first
+	// audio stream instead of 0:a:AudioTrackIndex.
+	AudioInputPath string
+	// audioInput is the FFmpeg input number of AudioInputPath, set while the
+	// arguments are built.
+	audioInput int
 	// RequireAudioTrack rejects sources missing the negotiated audio ordinal.
 	RequireAudioTrack bool
 	// AudioOnly marks a prepared download of an audiobook or podcast, whose
@@ -1425,10 +1432,13 @@ func buildFFmpegArgs(opts TranscodeOpts) []string {
 		args = append(args, localMediaInputRestrictions()...)
 	}
 	args = append(args, "-i", opts.InputPath)
+	inputs := 1
 	if opts.high10ProbeKey != "" {
 		args = append(args, "-hwaccel", "cuda", "-hwaccel_device", nvencFilterDeviceAlias, "-hwaccel_output_format", "cuda",
 			high10AutoRotateCUDA, "-threads", "1", "-protocol_whitelist", "data", "-f", "h264", "-i", high10NVDECFixture)
+		inputs++
 	}
+	args, opts.audioInput = appendExternalAudioInput(args, opts, inputs)
 	args = append(args, "-map_metadata", "-1")
 	args = append(args, "-map_chapters", "-1")
 	args = appendStreamSelectionArgs(args, opts)
@@ -1625,6 +1635,31 @@ func bitmapBurnInActive(opts TranscodeOpts) bool {
 		!strings.EqualFold(opts.TargetCodecVideo, "copy")
 }
 
+// appendExternalAudioInput opens opts.AudioInputPath as FFmpeg input number
+// next, seeked like the video, and returns that number, or 0 without one.
+func appendExternalAudioInput(args []string, opts TranscodeOpts, next int) ([]string, int) {
+	if opts.AudioInputPath == "" {
+		return args, 0
+	}
+	args = append(args, "-fflags", "+genpts")
+	if opts.SeekSeconds > 0 {
+		args = append(args, "-ss", fmt.Sprintf("%.3f", opts.SeekSeconds))
+	}
+	if !fspath.IsRelayed(opts.AudioInputPath) {
+		args = append(args, ffmpegProtocolWhitelistArg, ffmpegProtocolFile, ffmpegFormatWhitelistArg, externalAudioFormatWhitelist())
+	}
+	return append(args, "-i", opts.AudioInputPath), next
+}
+
+// externalAudioDemuxers are the raw audio demuxers an external audio file
+// needs beyond the cataloged video containers (Matroska, MP4, MP3, FLAC, Ogg
+// and WAV are already among them).
+const externalAudioDemuxers = "ac3,eac3,dts,truehd,mlp,w64"
+
+func externalAudioFormatWhitelist() string {
+	return mediacontainer.FormatWhitelist() + "," + externalAudioDemuxers
+}
+
 // appendStreamSelectionArgs limits output to primary video/audio streams.
 // When bitmap burn-in is active the video output comes from the overlay
 // filter_complex graph's labeled pad instead of the raw input stream —
@@ -1636,7 +1671,13 @@ func appendStreamSelectionArgs(args []string, opts TranscodeOpts) []string {
 	} else {
 		args = appendPreparedVideoMap(args, opts)
 	}
-	if audioTrackIndex >= 0 {
+	if opts.AudioInputPath != "" && opts.audioInput > 0 {
+		audioMap := fmt.Sprintf("%d:a:0", opts.audioInput)
+		if !opts.RequireAudioTrack {
+			audioMap += "?"
+		}
+		args = append(args, "-map", audioMap)
+	} else if audioTrackIndex >= 0 {
 		audioMap := fmt.Sprintf("0:a:%d", audioTrackIndex)
 		if !opts.RequireAudioTrack {
 			audioMap += "?"

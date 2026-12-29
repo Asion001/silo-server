@@ -752,6 +752,7 @@ func buildPrepareFileArgs(opts TranscodeOpts, outputPath string) []string {
 		args = append(args, localMediaInputRestrictions()...)
 	}
 	args = append(args, "-i", opts.InputPath)
+	args, opts.audioInput = appendExternalAudioInput(args, opts, 1)
 	args = append(args, "-map_metadata", "-1", "-map_chapters", "-1")
 	if opts.PreparedTracks != nil {
 		args = appendPreparedTrackArgs(args, opts)

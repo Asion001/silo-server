@@ -42637,6 +42637,14 @@
           "embedded_title": {
             "type": "string"
           },
+          "external": {
+            "description": "The track is a separate audio file next to the video, not a stream inside it",
+            "type": "boolean"
+          },
+          "file_name": {
+            "description": "For an external track, its file's path relative to the video's folder",
+            "type": "string"
+          },
           "language": {
             "description": "Track language from the file: BCP 47 tag, ISO 639-1 where one exists (en, pt-BR); und when the file marks it undetermined. Older scans may carry an ISO 639-2 code or the file's raw tag",
             "type": "string"
@@ -81395,6 +81403,10 @@
           },
           "embedded_title": {
             "type": "string"
+          },
+          "external": {
+            "description": "The track is a separate audio file next to the video, not a stream inside it",
+            "type": "boolean"
           },
           "language": {
             "description": "Track language from the file: BCP 47 tag, ISO 639-1 where one exists (en, pt-BR); und when the file marks it undetermined. Older scans may carry an ISO 639-2 code or the file's raw tag",
@@ -351747,6 +351759,9 @@
             },
             "type": "array"
           },
+          "audio_input_path": {
+            "type": "string"
+          },
           "audio_only": {
             "type": "boolean"
           },
@@ -352549,6 +352564,9 @@
       "transcodenode_TranscodeStartRequest": {
         "additionalProperties": true,
         "properties": {
+          "audio_input_path": {
+            "type": "string"
+          },
           "audio_recipe_version": {
             "type": "string"
           },

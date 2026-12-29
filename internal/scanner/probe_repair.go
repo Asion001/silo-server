@@ -569,6 +569,7 @@ func (e *PlaybackProbeEnsurer) ensureCriticalProbe(ctx context.Context, file *mo
 			}
 			updated := *latest
 			applyProbeData(&updated, probe, "local")
+			updated.AudioTracks = models.WithExternalAudio(updated.AudioTracks, latest.AudioTracks)
 			carryCheckedHDR10Plus(latest.VideoTracks, updated.VideoTracks)
 			carryUnprobedChapters(latest.Chapters, &updated)
 			return &updated, true

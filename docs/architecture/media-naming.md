@@ -208,3 +208,21 @@ override typed as a series (or untyped). Test: `TestStaleFlatSeriesQueueDoesNotR
   (`internal/metadata/queued_identity_parity_test.go`), and
   `TestSeriesQueueGroupOverrideRelinksLinkedProvisionalRoot`
   (`internal/metadata/group_override_rebind_db_test.go`).
+
+## External audio tracks
+
+A video's audio sidecars follow Jellyfin's naming: a file beside the video named for it, with
+dot-separated words after the video's name (`Film.uk.mka`, `Film.English Commentary.en.mp3`,
+`Film.default.ru.Studio.ac3`). A word that is a language sets the language, `default` marks the
+track default, and the other words make its title. Releases that keep dubs in a folder beside
+the video (`Ukr Sound/`, `Audio/`, `Rus Sound/Studio/`, up to two levels, a first-level name
+containing sound, audio, dub or voice) are read the same way, and the folder names become the
+title and, when one names a language, the language. The language tag in the file's own metadata
+wins over the name.
+
+The scan stores each sidecar as an audio track after the file's embedded tracks, with `external`
+and its `file_name` relative to the video's folder, so an external track's index is never an
+FFmpeg `0:a:N` ordinal. A changed set of sidecars re-probes the video. Only an HLS route plays an
+external track: FFmpeg opens the sidecar as a second input, seeked like the video, and maps its
+first audio stream. The original file and progressive remux carry one file and are not offered
+for it, and prepared downloads leave external tracks out.

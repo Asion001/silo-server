@@ -120,10 +120,14 @@ type TranscodeStartRequest struct {
 	HWAccel                string   `json:"hw_accel"`
 	TranscodePreset        string   `json:"transcode_preset,omitempty"`
 	AudioTrackIndex        int      `json:"audio_track_index"`
-	RequireAudioTrack      bool     `json:"require_audio_track,omitempty"`
-	SubtitleTrackIndex     int      `json:"subtitle_track_index"`
-	SubtitleBurnIn         bool     `json:"subtitle_burn_in"`
-	SubtitleCodec          string   `json:"subtitle_codec,omitempty"`
+	// AudioInputPath is the server's path of an external audio file the
+	// selected track comes from. The node opens the file at the same place
+	// beside its own path of the video.
+	AudioInputPath     string `json:"audio_input_path,omitempty"`
+	RequireAudioTrack  bool   `json:"require_audio_track,omitempty"`
+	SubtitleTrackIndex int    `json:"subtitle_track_index"`
+	SubtitleBurnIn     bool   `json:"subtitle_burn_in"`
+	SubtitleCodec      string `json:"subtitle_codec,omitempty"`
 	// SubtitleRendition asks the executor to emit the selected text track as
 	// the playlist's WebVTT subtitle rendition. Only nodes advertising
 	// playback.HLSSubtitleRenditionTransportFeatureV3 for the video target
@@ -2262,6 +2266,7 @@ func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
 		HWDevice:           cfg.Playback.HWDevice,
 		TranscodePreset:    req.TranscodePreset,
 		AudioTrackIndex:    req.AudioTrackIndex,
+		AudioInputPath:     nodeExternalAudioPath(req.InputPath, req.AudioInputPath, source.Input()),
 		RequireAudioTrack:  req.RequireAudioTrack,
 		SubtitleTrackIndex: req.SubtitleTrackIndex,
 		SubtitleBurnIn:     req.SubtitleBurnIn,
@@ -3617,4 +3622,19 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		SampledAt:   snapshot.SampledAt,
 		Artifacts:   artifacts,
 	})
+}
+
+// nodeExternalAudioPath places an external audio file, given by the server's
+// paths of it and of the video, beside the node's own path of the video. It
+// is "" without one, or when the node reads the video through a relay, which
+// carries only the video.
+func nodeExternalAudioPath(serverVideoPath, serverAudioPath, nodeVideoPath string) string {
+	if serverAudioPath == "" || fspath.IsRelayed(nodeVideoPath) {
+		return ""
+	}
+	rel, err := filepath.Rel(filepath.Dir(serverVideoPath), serverAudioPath)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(nodeVideoPath), rel)
 }

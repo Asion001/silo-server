@@ -61,6 +61,9 @@ type scanStateFile struct {
 	MissingColorRange      bool
 	DVProvenanceCurrent    *bool
 	ExternalSubtitlePaths  []string
+	// ExternalAudioPaths lists the stored audio sidecars, relative to the
+	// video's folder.
+	ExternalAudioPaths []string
 }
 
 func (f *scanStateFile) ownerFolderID(folderID int) int {
@@ -102,7 +105,12 @@ const scanStateColumns = `id, content_id, episode_id, extra_id,
 			FROM jsonb_array_elements(COALESCE(external_subtitles, '[]'::jsonb)) AS t(elem)
 			WHERE btrim(elem->>'path') <> ''
 		) subtitle_paths
-	), '[]'::jsonb) AS external_subtitle_paths`
+	), '[]'::jsonb) AS external_subtitle_paths,
+	COALESCE((
+		SELECT jsonb_agg(elem->>'file_name')
+		FROM jsonb_array_elements(CASE WHEN jsonb_typeof(audio_tracks) = 'array' THEN audio_tracks ELSE '[]'::jsonb END) AS a(elem)
+		WHERE elem->>'external' = 'true' AND btrim(COALESCE(elem->>'file_name', '')) <> ''
+	), '[]'::jsonb) AS external_audio_paths`
 
 func scanScanStateRow(row pgx.Row) (*scanStateFile, error) {
 	var state scanStateFile
@@ -121,6 +129,7 @@ func scanScanStateRow(row pgx.Row) (*scanStateFile, error) {
 	var presentationPartIndex, multiEpisodeStart, multiEpisodeEnd *int
 	var probeSource *string
 	var externalSubtitlePathsJSON []byte
+	var externalAudioPathsJSON []byte
 	var videoFlags [3]bool
 
 	if err := row.Scan(
@@ -164,6 +173,7 @@ func scanScanStateRow(row pgx.Row) (*scanStateFile, error) {
 		&state.HasChapters,
 		&videoFlags,
 		&externalSubtitlePathsJSON,
+		&externalAudioPathsJSON,
 	); err != nil {
 		return nil, fmt.Errorf("scanning scan state row: %w", err)
 	}
@@ -256,6 +266,11 @@ func scanScanStateRow(row pgx.Row) (*scanStateFile, error) {
 	if len(externalSubtitlePathsJSON) > 0 {
 		if err := json.Unmarshal(externalSubtitlePathsJSON, &state.ExternalSubtitlePaths); err != nil {
 			return nil, fmt.Errorf("unmarshaling external subtitle paths: %w", err)
+		}
+	}
+	if len(externalAudioPathsJSON) > 0 {
+		if err := json.Unmarshal(externalAudioPathsJSON, &state.ExternalAudioPaths); err != nil {
+			return nil, fmt.Errorf("unmarshaling external audio paths: %w", err)
 		}
 	}
 
@@ -378,6 +393,7 @@ func scanStateFromMediaFile(file *models.MediaFile) *scanStateFile {
 		MissingColorRange:      videoTracksMissingColorRange(file.VideoTracks),
 		DVProvenanceCurrent:    &dvProvenanceCurrent,
 		ExternalSubtitlePaths:  externalSubtitlePaths(file.ExternalSubtitles),
+		ExternalAudioPaths:     storedExternalAudioPaths(file.AudioTracks),
 	}
 }
 

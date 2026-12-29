@@ -36250,6 +36250,10 @@ export interface components {
       codec?: string;
       default: boolean;
       embedded_title?: string;
+      /** @description The track is a separate audio file next to the video, not a stream inside it */
+      external?: boolean;
+      /** @description For an external track, its file's path relative to the video's folder */
+      file_name?: string;
       /** @description Track language from the file: BCP 47 tag, ISO 639-1 where one exists (en, pt-BR); und when the file marks it undetermined. Older scans may carry an ISO 639-2 code or the file's raw tag */
       language?: string;
       layout?: string;
@@ -52727,6 +52731,8 @@ export interface components {
       codec?: string;
       default: boolean;
       embedded_title?: string;
+      /** @description The track is a separate audio file next to the video, not a stream inside it */
+      external?: boolean;
       /**
        * @description Track language from the file: BCP 47 tag, ISO 639-1 where one exists (en, pt-BR); und when the file marks it undetermined. Older scans may carry an ISO 639-2 code or the file's raw tag
        * @example en

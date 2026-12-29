@@ -149,6 +149,7 @@ type WatchAudioTrack struct {
 	SampleRate    int    `json:"sample_rate,omitempty"`
 	BitDepth      int    `json:"bit_depth,omitempty"`
 	Default       bool   `json:"default"`
+	External      bool   `json:"external,omitempty" doc:"The track is a separate audio file next to the video, not a stream inside it"`
 }
 
 // WatchSubtitleTrack is one subtitle track a version carries, embedded or
@@ -566,7 +567,7 @@ func watchVersionOf(v catalogpkg.FileVersion) WatchFileVersion {
 		out.VideoTracks = append(out.VideoTracks, watchVideoTrackOf(t))
 	}
 	for _, t := range v.AudioTracks {
-		out.AudioTracks = append(out.AudioTracks, WatchAudioTrack{Title: t.Title, EmbeddedTitle: t.EmbeddedTitle, Language: t.Language, Codec: t.Codec, Profile: t.Profile, Layout: t.Layout, Channels: t.Channels, Bitrate: t.Bitrate, SampleRate: t.SampleRate, BitDepth: t.BitDepth, Default: t.Default})
+		out.AudioTracks = append(out.AudioTracks, WatchAudioTrack{Title: t.Title, EmbeddedTitle: t.EmbeddedTitle, Language: t.Language, Codec: t.Codec, Profile: t.Profile, Layout: t.Layout, Channels: t.Channels, Bitrate: t.Bitrate, SampleRate: t.SampleRate, BitDepth: t.BitDepth, Default: t.Default, External: t.External})
 	}
 	for _, t := range v.SubtitleTracks {
 		out.SubtitleTracks = append(out.SubtitleTracks, WatchSubtitleTrack{Index: t.Index, Language: t.Language, Codec: t.Codec, Title: t.Title, EmbeddedTitle: t.EmbeddedTitle, Resolution: t.Resolution, Forced: t.Forced, Default: t.Default, HearingImpaired: t.HearingImpaired, External: t.External, FileName: t.FileName})

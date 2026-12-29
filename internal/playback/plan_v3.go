@@ -1563,6 +1563,11 @@ func untouchedOriginalPlaysAudioV3(file *models.MediaFile, source SourceDescript
 // original themselves. The web engine cannot do so for a video that only the
 // browser's media element decodes.
 func originalPlaysAudioV3(file *models.MediaFile, source SourceDescriptorV3, audioIndex int, request StartRequestV3) bool {
+	// An external audio file is not in the original; only a server route
+	// that reads both files can play it.
+	if file.ExternalAudioPath(audioIndex) != "" {
+		return false
+	}
 	return untouchedOriginalPlaysAudioV3(file, source, audioIndex, request) ||
 		clientSelectsOriginalAudioTrackV3(request) && !webNativeOnlyVideoV3(source, request)
 }
@@ -1577,8 +1582,9 @@ func playedAudioIndexV3(file *models.MediaFile, audioIndex int) int {
 	if audioIndex >= 0 && audioIndex < len(file.AudioTracks) {
 		return audioIndex
 	}
+	// The container's own default; an external file is never it.
 	for index, track := range file.AudioTracks {
-		if track.Default {
+		if track.Default && !track.External {
 			return index
 		}
 	}

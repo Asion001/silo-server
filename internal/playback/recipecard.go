@@ -166,6 +166,7 @@ type RecipeCard struct {
 	SubtitleCodec              string                 `json:"subtitle_codec,omitempty"`
 	SubtitleRendition          bool                   `json:"subtitle_rendition,omitempty"`
 	AudioTrackIndex            int                    `json:"audio_track_index"`
+	AudioInputPath             string                 `json:"audio_input_path,omitempty"`
 	RequireAudioTrack          bool                   `json:"require_audio_track,omitempty"`
 	TargetBitrateKbps          int                    `json:"target_bitrate_kbps,omitempty"`
 	TotalDuration              float64                `json:"total_duration"`
@@ -329,6 +330,7 @@ func NewRecipeCard(userID int, profileID string, mediaFileID int, transcodeNodeU
 		SubtitleRenditionTracks:    slices.Clone(opts.SubtitleRenditionTracks),
 		SubtitleRenditionSource:    opts.SubtitleRenditionSource,
 		AudioTrackIndex:            opts.AudioTrackIndex,
+		AudioInputPath:             opts.AudioInputPath,
 		RequireAudioTrack:          opts.RequireAudioTrack,
 		TargetBitrateKbps:          opts.TargetBitrateKbps,
 		TotalDuration:              opts.TotalDuration,
@@ -450,6 +452,7 @@ func (c RecipeCard) TranscodeOpts(outputDir, ffmpegPath string, logSink FFmpegLo
 		SubtitleRenditionTracks:    slices.Clone(c.SubtitleRenditionTracks),
 		SubtitleRenditionSource:    c.SubtitleRenditionSource,
 		AudioTrackIndex:            c.AudioTrackIndex,
+		AudioInputPath:             c.AudioInputPath,
 		RequireAudioTrack:          c.RequireAudioTrack,
 		TargetBitrateKbps:          c.TargetBitrateKbps,
 		TotalDuration:              c.TotalDuration,

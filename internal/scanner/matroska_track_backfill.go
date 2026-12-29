@@ -260,7 +260,7 @@ func (b *MatroskaTrackBackfiller) loadCandidates(ctx context.Context, afterID in
 			c                    matroskaTrackCandidate
 			videoJSON, audioJSON []byte
 			videoTracks          []json.RawMessage
-			audioTracks          []json.RawMessage
+			audioTracks          []models.AudioTrack
 		)
 		if err := rows.Scan(&c.id, &c.path, &c.size, &c.modifiedAt, &videoJSON, &audioJSON, &c.subtitleJSON, &c.probeMD5); err != nil {
 			return nil, afterID, 0, fmt.Errorf("scanning matroska track backfill candidate: %w", err)
@@ -276,7 +276,8 @@ func (b *MatroskaTrackBackfiller) loadCandidates(ctx context.Context, afterID in
 				"component", "scanner", "file_id", c.id, "error", err)
 			continue
 		}
-		c.videoTracks, c.audioTracks = len(videoTracks), len(audioTracks)
+		// External audio sidecars are not tracks of the container.
+		c.videoTracks, c.audioTracks = len(videoTracks), len(models.EmbeddedAudioTracks(audioTracks))
 		candidates = append(candidates, c)
 	}
 	if err := rows.Err(); err != nil {

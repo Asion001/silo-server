@@ -2,6 +2,7 @@ package models
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -551,6 +552,65 @@ type AudioTrack struct {
 	SampleRate    int    `json:"sample_rate,omitempty"`
 	BitDepth      int    `json:"bit_depth,omitempty"`
 	Default       bool   `json:"default"`
+	// External marks a sidecar audio file beside the video, such as
+	// "Movie.uk.Studio.mka". External tracks follow the file's embedded
+	// tracks, so their index is never an FFmpeg 0:a:N ordinal of the video.
+	External bool `json:"external,omitempty" doc:"The track is a separate audio file next to the video, not a stream inside it"`
+	// FileName is an external track's path relative to the video's folder.
+	FileName string `json:"file_name,omitempty" doc:"For an external track, its file's path relative to the video's folder"`
+}
+
+// ExternalPath returns the absolute path of an external track's file for the
+// video at videoPath, or "" for an embedded track.
+func (t AudioTrack) ExternalPath(videoPath string) string {
+	if !t.External || t.FileName == "" || videoPath == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(videoPath), filepath.FromSlash(t.FileName))
+}
+
+// ExternalAudioPath returns the file of audio track index when that track is
+// an external sidecar, or "" when it is embedded or out of range.
+func (f *MediaFile) ExternalAudioPath(index int) string {
+	if f == nil || index < 0 || index >= len(f.AudioTracks) {
+		return ""
+	}
+	return f.AudioTracks[index].ExternalPath(f.FilePath)
+}
+
+// EmbeddedAudioTracks returns the audio tracks stored inside the file itself,
+// leaving out external sidecars.
+func EmbeddedAudioTracks(tracks []AudioTrack) []AudioTrack {
+	out := make([]AudioTrack, 0, len(tracks))
+	for _, track := range tracks {
+		if !track.External {
+			out = append(out, track)
+		}
+	}
+	return out
+}
+
+// ExternalAudioTracks returns only the external sidecar tracks.
+func ExternalAudioTracks(tracks []AudioTrack) []AudioTrack {
+	var out []AudioTrack
+	for _, track := range tracks {
+		if track.External {
+			out = append(out, track)
+		}
+	}
+	return out
+}
+
+// WithExternalAudio returns probed embedded tracks followed by the external
+// tracks of previous. A re-probe of the video reads only its own streams, so
+// it keeps the sidecars a scan found until the next scan checks them again.
+func WithExternalAudio(probed, previous []AudioTrack) []AudioTrack {
+	external := ExternalAudioTracks(previous)
+	if len(external) == 0 {
+		return probed
+	}
+	out := EmbeddedAudioTracks(probed)
+	return append(out, external...)
 }
 
 // SubtitleTrack represents an embedded subtitle track stored as JSONB.

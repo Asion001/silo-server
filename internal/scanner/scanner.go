@@ -3723,6 +3723,12 @@ func (s *Scanner) processFile(
 		identity := newScanFileIdentity(filePath, folder.Type, assignment, existing)
 		currentExternalSubtitlePaths := externalSubtitleInfoPaths(loadExternalSubs())
 		updateReasons := scanStateUpdateReasons(existing, fileSize, fileModifiedAt, currentExternalSubtitlePaths, externalSubsChecked, identity, groupAssignment, s.ffprobePath != "")
+		// A new, renamed or removed audio sidecar re-probes the video, which
+		// attaches the sidecars found beside it now.
+		if s.ffprobePath != "" && existing.ProbeUpdatedAt != nil && existing.ExtraID == "" && existing.HasVideoTracks &&
+			externalAudioChanged(filePath, existing.ExternalAudioPaths) {
+			updateReasons = append(updateReasons, externalAudioChangedReason)
+		}
 		if shouldSkipStableConfirmedScanState(existing, existingContentStatuses[existing.ContentID], fileSize, fileModifiedAt, updateReasons, s.ffprobePath != "") || len(updateReasons) == 0 {
 			// A full scan may have missed this path before it was restored.
 			// Record scoped observations even for unchanged bytes.
@@ -3832,6 +3838,7 @@ func (s *Scanner) processFile(
 		if probe != nil {
 			applyProbeData(&mf, probe, probeSource)
 			s.keepStoredHDR10PlusStatus(ctx, existing, &mf)
+			s.attachExternalAudio(ctx, &mf)
 		} else if probeRejected {
 			markProbeRejected(&mf)
 		}
@@ -3922,6 +3929,7 @@ func (s *Scanner) processFile(
 	// Apply probe data if available.
 	if probe != nil {
 		applyProbeData(&mf, probe, probeSource)
+		s.attachExternalAudio(ctx, &mf)
 	} else if probeRejected {
 		markProbeRejected(&mf)
 	}

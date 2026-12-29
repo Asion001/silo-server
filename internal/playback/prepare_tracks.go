@@ -98,7 +98,9 @@ func PlanPreparedTracks(file *models.MediaFile, targetCodecAudio string, audioTr
 	}
 	defaultIndex := preparedDefaultAudioIndex(file, audioTrackIndex)
 	for i, track := range file.AudioTracks {
-		if !AudioTrackDecodable(file.AudioTracks, i, file.CodecAudio) {
+		// The prepared encode maps each track from the source file; an
+		// external audio file is not in it.
+		if track.External || !AudioTrackDecodable(file.AudioTracks, i, file.CodecAudio) {
 			continue
 		}
 		codec := PreparedAudioAAC
